@@ -483,9 +483,25 @@ class App:
         body = ttk.Frame(r)
         body.pack(side="top", fill="both", expand=True, padx=10, pady=8)
 
-        # 左：粘贴输入 + 导出目录 + 日志
+        # 左：模式切换（最左）+ 粘贴输入 + 导出目录 + 日志
         left = ttk.Frame(body)
         left.pack(side="left", fill="both", expand=True)
+
+        # ★排版模式放到最左边★：单机排版 / 联网增强，先选模式再干活
+        modebar = ttk.Frame(left, style="Bar.TFrame")
+        modebar.pack(fill="x", pady=(0, 6))
+        ttk.Label(modebar, text="排版模式：", style="Bar.TLabel").pack(
+            side="left", padx=(10, 2), pady=7)
+        self.rb_off = ttk.Radiobutton(modebar, text="单机排版", value=MODE_OFFLINE_LABEL,
+                                      variable=self.var_mode, command=self._on_mode)
+        self.rb_off.pack(side="left", padx=(0, 12))
+        self.rb_on = ttk.Radiobutton(modebar, text="联网增强", value=MODE_ONLINE_LABEL,
+                                     variable=self.var_mode, command=self._on_mode)
+        self.rb_on.pack(side="left")
+        if not IS_ONLINE_EDITION:
+            self.rb_on.configure(state="disabled")
+        self.lbl_mode_hint = ttk.Label(modebar, text="", style="Bar.TLabel", anchor="w")
+        self.lbl_mode_hint.pack(side="left", fill="x", expand=True, padx=(14, 10))
 
         inframe = ttk.LabelFrame(left, text="粘贴公文文字（第一行作为标题，每行一个段落）")
         inframe.pack(fill="both", expand=True)
@@ -520,23 +536,6 @@ class App:
         self.scroll = ScrollFrame(body, width=400)
         self.scroll.pack(side="right", fill="y", padx=(12, 0))
         right = self.scroll.inner
-
-        sec_mode = Section(right, "排版模式", expanded=True)
-        sec_mode.pack(fill="x", pady=(0, 6))
-        mf = sec_mode.body
-        self.rb_off = ttk.Radiobutton(mf, text=MODE_OFFLINE_LABEL, value=MODE_OFFLINE_LABEL,
-                                      variable=self.var_mode, command=self._on_mode)
-        self.rb_off.pack(fill="x", padx=9, pady=(4, 1))
-        self.rb_on = ttk.Radiobutton(mf, text=MODE_ONLINE_LABEL, value=MODE_ONLINE_LABEL,
-                                     variable=self.var_mode, command=self._on_mode)
-        self.rb_on.pack(fill="x", padx=9, pady=1)
-        if not IS_ONLINE_EDITION:
-            self.rb_on.configure(state="disabled")
-        _lbl = ttk.Label(mf, text=("当前为单机版：全程离线，结构识别用规则引擎。" if not IS_ONLINE_EDITION
-                                   else "联网增强：AI 只识别结构与要素，版式仍由规则引擎决定；不可用自动降级。"),
-                         style="Hint.TLabel", wraplength=340, justify="left")
-        _lbl.pack(fill="x", padx=9, pady=(2, 6))
-        self._wrap_labels.append(_lbl)
 
         sec_head = Section(right, "版头 / 要素", expanded=True)
         sec_head.pack(fill="x", pady=6)
@@ -618,9 +617,19 @@ class App:
         self.root.after(120, self._apply_zoom)
 
     def _on_mode(self):
+        online = (self.var_mode.get() == MODE_ONLINE_LABEL)
+        if not IS_ONLINE_EDITION:
+            txt = "当前是单机版：全程离线，结构识别用规则引擎（联网增强需用联网版程序）"
+        elif online:
+            txt = "AI 只识别结构与要素，版式仍由规则引擎决定；不可用时自动降级"
+        else:
+            txt = "全程离线，结构识别用规则引擎"
+        try:
+            self.lbl_mode_hint.configure(text=txt)
+        except Exception:
+            pass
         if not IS_ONLINE_EDITION:
             return
-        online = (self.var_mode.get() == MODE_ONLINE_LABEL)
         if self.sec_ai is not None:
             self.sec_ai.expand(online)
 
