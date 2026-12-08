@@ -1,35 +1,36 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller 规格（Python 3.8, Windows 64 位, 目标 Win7 SP1+）
-# 构建： py -3.8 -m PyInstaller --noconfirm build.spec
-from PyInstaller.utils.hooks import collect_data_files
+# 构建： py -3.8 -m PyInstaller --noconfirm --clean build.spec
+# 版本由 gwps_edition.py 决定（build.ps1 会先改写它再打包）：
+#   offline → 公文一键排版助手.exe          （单机版，不含联网模块）
+#   online  → 公文一键排版助手(联网版).exe   （可在界面开启联网增强）
 import os
 
 block_cipher = None
 
+# 读取构建时的版本标记
+_EDITION = "offline"
+try:
+    import gwps_edition as _ed
+    _EDITION = (getattr(_ed, "EDITION", "offline") or "offline").strip().lower()
+except Exception:
+    pass
 
-def _dnd_datas():
-    """tkinterdnd2 自带 linux/macOS/Windows 全平台 tkdnd 二进制；
-    本程序只在 Windows 用，只保留 win-x64，省掉几 MB 死重量。"""
-    out = []
-    for src, dst in collect_data_files('tkinterdnd2'):
-        if (os.sep + 'tkdnd' + os.sep) in src and 'win-x64' not in src:
-            continue
-        out.append((src, dst))
-    return out
+_EXE_NAME = "公文一键排版助手" if _EDITION != "online" else "公文一键排版助手(联网版)"
 
-
+# v2 起界面只接受"粘贴文字"，不再需要拖拽（tkinterdnd2），去掉可省几 MB 且少一个 Win7 兼容风险
 a = Analysis(
     ['gwps_main.py'],
     pathex=['.'],
     binaries=[],
-    # tkinterdnd2 没有官方 hook：它的 tkdnd 二进制必须手动带上，否则拖拽在 exe 里失效
-    datas=[('fonts', 'fonts'), ('assets', 'assets')] + _dnd_datas(),
+    datas=[('fonts', 'fonts'), ('assets', 'assets')],
     hiddenimports=['win32timezone', 'docx', 'lxml', 'lxml._elementpath',
-                   'win32api', 'win32com', 'win32com.client', 'pythoncom', 'pywintypes',
-                   'tkinterdnd2'],
+                   'win32api', 'win32com', 'win32com.client', 'pythoncom', 'pywintypes'],
     hookspath=[],
     runtime_hooks=[],
-    excludes=['matplotlib', 'numpy', 'scipy'],
+    # 单机版连 AI 模块都不打包：物理上不可能联网
+    excludes=(['matplotlib', 'numpy', 'scipy'] +
+              ([] if _EDITION == "online" else ['gwps_ai'])),
     cipher=block_cipher,
     noarchive=False,
 )
@@ -37,7 +38,7 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(
     pyz, a.scripts, a.binaries, a.zipfiles, a.datas, [],
-    name='公文一键排版助手',
+    name=_EXE_NAME,
     debug=False,
     strip=False,
     upx=False,

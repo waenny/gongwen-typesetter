@@ -64,6 +64,13 @@ class WordProcessor:
         self.log = log or (lambda m: None)
         self.last_title = ""
         self._mast_ids = set()
+        self._title_ids = set()        # 主/副标题段落（后置统一行距、空段用）
+        self._title_els = []
+        self._mast_els = []
+        self._font_map = {}            # 字体名 → 本机可用名（回退缓存）
+        self._fallback_notes = []      # [(原字体, 实际写入字体)]
+        self._ai_roles = {}            # 段序 → AI 判定的 role
+        self._ai_used = False
 
     # ---------------- 导入：任意来源 → .docx ----------------
     def convert_to_docx(self, path):
@@ -174,6 +181,24 @@ class WordProcessor:
         return None
 
     # ---------------- 底层工具 ----------------
+    def _font(self, name):
+        """字体回退：本机没装该字体时，改写成本机已装的等价字体名（可在选项里关闭）。"""
+        if not name or not self.config.get("font_fallback", True):
+            return name
+        if name in self._font_map:
+            return self._font_map[name]
+        real = None
+        try:
+            import gwps_fonts as F
+            real = F.resolve(name)
+        except Exception:
+            real = None
+        out = real or name
+        if out != name:
+            self._fallback_notes.append((name, out))
+        self._font_map[name] = out
+        return out
+
     @staticmethod
     def _place(parent, child, successors):
         for e in parent.findall(child.tag):
@@ -181,6 +206,7 @@ class WordProcessor:
         parent.insert_element_before(child, *successors)
 
     def _set_run_font(self, run, chinese_font, size_pt, color=None, bold=None, western_font=None):
+        chinese_font = self._font(chinese_font)
         run.font.size = Pt(float(size_pt))
         if color is not None:
             run.font.color.rgb = color
@@ -203,6 +229,7 @@ class WordProcessor:
             en = self.config.get("western_font", WESTERN_FONT)
         else:
             en = chinese_font
+        en = self._font(en)
         rFonts.set(qn("w:eastAsia"), chinese_font)
         rFonts.set(qn("w:ascii"), en)
         # hAnsi/cs 用中文字体：使“ ” ‘ ’ 、。；：等在中文语境下走中文字形（避免按西文渲染导致间距/方向不对）
@@ -694,9 +721,31 @@ class WordProcessor:
 
     # ---------------- 主流程 ----------------
     def format_document(self, in_path, out_path):
-        c = self.config
+        """文件入口（CLI / 旧脚本兼容用；GUI v2 只走 format_text，不再上传文档）。"""
         tmp = self.convert_to_docx(in_path) if os.path.isfile(in_path) else in_path
         doc = Document(tmp)
+        return self._process(doc, out_path)
+
+    def format_text(self, text, out_path):
+        """★v2 主入口★：直接把粘贴的文字排成公文。
+
+        不落临时文件、不依赖 Word/WPS/LibreOffice 转换，避免"上传文档排版排不好"的问题：
+        每一行就是文档里的一个段落，结构识别完全由本引擎（或联网增强）负责。
+        """
+        doc = Document()
+        body = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+        for line in body.split("\n"):
+            doc.add_paragraph(line)
+        return self._process(doc, out_path)
+
+    def _process(self, doc, out_path):
+        c = self.config
+        # 0) ★联网增强★：AI 抽取版头/落款要素，只填补界面留空项（不覆盖用户填写）
+        self._ai_prepare(doc)
+        # 0.5) 粘贴输入常见问题：附件说明被拆成多行 → 合并成一段，序号才能对齐
+        merged = self._merge_attachment_lines(doc)
+        if merged:
+            self.log("  > 已合并 %d 行附件说明（序号自动逐项对齐）。" % merged)
         # 1) 文本规范化（安全，保留图片/超链接段）
         if c.get("normalize_punctuation", True) or c.get("remove_spaces", True):
             cnt = skip = 0
@@ -739,7 +788,8 @@ class WordProcessor:
         # 4) 标题识别 + 逐段套用（版头稍后插到最前，避免被误判/重复排版）
         blocks = list(self._iter_blocks(doc))
         title_input = [b for b in blocks if id(b._p) not in self._mast_ids]
-        title_paras, subtitle_paras = S.find_title(title_input, c)
+        self._ai_roles = self._ai_classify(blocks)
+        title_paras, subtitle_paras = self._pick_titles(title_input, c)
         self.last_title = re.sub(r"[。！？；，、：]+$", "",
                                  ((title_paras[0].text or "").strip()) if title_paras else "")
         for p in title_paras:
@@ -747,7 +797,9 @@ class WordProcessor:
         for p in subtitle_paras:
             self._format_subtitle(p)
         tset = {id(p._p) for p in title_paras} | {id(p._p) for p in subtitle_paras}
-        date_para, issuer_para = self._find_trailing_signature(blocks)
+        self._title_ids = set(tset)
+        self._title_els = [p._p for p in title_paras] + [p._p for p in subtitle_paras]
+        date_para, issuer_para = self._pick_signature(blocks)
 
 
         recipient_done = False
@@ -778,6 +830,20 @@ class WordProcessor:
             if not t:
                 continue
             if blk is date_para or blk is issuer_para:
+                continue
+            # ★联网增强★ AI 已判定角色时优先采用（版式仍由规则引擎决定）
+            role = self._ai_roles.get(id(blk._p))
+            if role in ("recipient", "attachment", "body", "h1", "h2", "h3", "h4"):
+                if role == "recipient":
+                    self._format_recipient(blk)
+                    recipient_done = True
+                elif role == "attachment":
+                    self._format_attachment_note(blk)
+                elif role == "body":
+                    self._format_body(blk)
+                else:
+                    seen_heading = True
+                    self._format_heading(blk, int(role[1]))
                 continue
             lvl = S.heading_level(t)
             if lvl:
@@ -826,13 +892,340 @@ class WordProcessor:
         self._format_tables(doc)
         # 9) 页面/docGrid/页码
         self._apply_page_setup(doc)
-        # 9.5) ★字间距过大★ 关闭段落“对齐到网格”（防字符网格撑大字距）
+        # 9.5) ★字间距过大★ 关闭段落"对齐到网格"（防字符网格撑大字距）
         self._disable_grid_snap(doc)
+        # 9.8) ★v2★ 标题（含副标题）与正文之间保证恰好一个空段
+        if c.get("title_body_blank", True):
+            self._ensure_title_blank(doc)
+        # 9.9) ★v2★ 全文固定行距统一（含空段、表格单元格、页眉页脚；图片段按图高固定）
+        if c.get("fixed_line_spacing_all", True):
+            self._normalize_fixed_spacing(doc)
         # 10) 自检 + 保存
         report = self.verify_document(doc, bool(title_paras))
         doc.save(out_path)
         self.log("  > 已保存：%s" % out_path)
+        if self._fallback_notes:
+            seen = []
+            for a, b in self._fallback_notes:
+                if (a, b) not in seen:
+                    seen.append((a, b))
+            self.log("  > 字体回退（本机未装，已改写为等价字体）：%s" %
+                     "；".join("%s→%s" % (a, b) for a, b in seen))
+        if self._ai_used:
+            self.log("  > 联网增强：AI 已参与结构识别/要素抽取（版式仍由规则引擎决定）。")
+        self._ai_proofread(doc)
         return report
+
+    # ---------------- ★v2★ 联网增强（AI）----------------
+    def _ai_on(self):
+        c = self.config
+        if not c.get("ai_enabled"):
+            return False
+        try:
+            from gwps_config import IS_ONLINE_EDITION
+        except Exception:
+            return False
+        if not IS_ONLINE_EDITION:
+            self.log("  > 当前是单机离线版，联网增强不可用；需要 AI 识别请用「联网版」。")
+            return False
+        if not (c.get("ai_base_url") or "").strip():
+            self.log("  > 未配置 AI 接口地址，已降级为单机规则排版。")
+            return False
+        return True
+
+    def _ai_prepare(self, doc):
+        """排版前：AI 抽取版头/落款要素，只填补界面留空的项（绝不覆盖用户已填内容）。"""
+        c = self.config
+        if not self._ai_on() or not c.get("ai_fill_fields", True):
+            return
+        text = "\n".join((p.text or "") for p in doc.paragraphs)
+        if not text.strip():
+            return
+        try:
+            import gwps_ai as AI
+            fields = AI.extract_fields(c, text, self.log)
+        except Exception as e:
+            self.log("  > 要素抽取异常（%s），已跳过。" % e)
+            return
+        if not fields:
+            self.log("  > 联网增强未抽取到版头/落款要素，界面填写内容保持不变。")
+            return
+        mapping = (("org_name", "org_name"), ("doc_number", "doc_number"),
+                   ("issuer", "issuer"), ("date", "date_text"),
+                   ("cc", "cc"), ("print_org", "print_org"), ("print_date", "print_date"))
+        filled = []
+        for k, ck in mapping:
+            v = (fields.get(k) or "").strip()
+            if v and not (c.get(ck) or "").strip():
+                c[ck] = v
+                filled.append(ck)
+        if filled:
+            self._ai_used = True
+            self.log("  > 联网增强：AI 抽取要素已填补留空项：%s" % "、".join(filled))
+
+    def _ai_classify(self, blocks):
+        """AI 段落角色判定 → {id(p._p): role}；不可用返回 {}（走规则）。"""
+        if not self._ai_on():
+            return {}
+        texts = [((b.text or "") if isinstance(b, Paragraph) else "") for b in blocks]
+        if not any(t.strip() for t in texts):
+            return {}
+        try:
+            import gwps_ai as AI
+            res = AI.classify_structure(self.config, texts, self.log)
+        except Exception as e:
+            self.log("  > 结构识别异常（%s），已降级为规则识别。" % e)
+            return {}
+        if not res:
+            self.log("  > 联网增强未返回可用的结构判定，本次按单机规则排版。")
+            return {}
+        roles = {}
+        for it in res:
+            i = it.get("i", -1)
+            if 0 <= i < len(blocks) and isinstance(blocks[i], Paragraph):
+                roles[id(blocks[i]._p)] = it.get("role")
+        if roles:
+            self._ai_used = True
+            self.log("  > 联网增强：AI 已判定 %d 段角色（标题/层级/主送/附件/落款）。" % len(roles))
+        return roles
+
+    def _pick_titles(self, title_input, c):
+        """主/副标题：AI 有判定用 AI，否则用规则。"""
+        if self._ai_roles:
+            titles, subs = [], []
+            for b in title_input:
+                if not isinstance(b, Paragraph):
+                    continue
+                role = self._ai_roles.get(id(b._p))
+                if role == "title":
+                    t = (b.text or "").strip()
+                    if t and len(t) <= 80 and not titles:
+                        titles.append(b)
+                elif role == "subtitle":
+                    if (b.text or "").strip():
+                        subs.append(b)
+            if titles:
+                return titles, subs
+        return S.find_title(title_input, c)
+
+    def _pick_signature(self, blocks):
+        """落款/成文日期：AI 有判定用 AI，否则用规则。"""
+        if self._ai_roles:
+            date_p = issuer_p = None
+            for b in blocks:
+                if not isinstance(b, Paragraph):
+                    continue
+                r = self._ai_roles.get(id(b._p))
+                if r == "date":
+                    date_p = b
+                elif r == "issuer":
+                    issuer_p = b
+            if date_p is not None or issuer_p is not None:
+                return date_p, issuer_p
+        return self._find_trailing_signature(blocks)
+
+    def _ai_proofread(self, doc):
+        """排完版后的校对建议：只提示，不改原文。"""
+        c = self.config
+        if not self._ai_on() or not c.get("ai_proofread"):
+            return
+        text = "\n".join((p.text or "") for p in doc.paragraphs)
+        try:
+            import gwps_ai as AI
+            items = AI.proofread(c, text, self.log)
+        except Exception as e:
+            self.log("  > 校对建议异常（%s）。" % e)
+            return
+        if not items:
+            self.log("  > 校对建议：未发现问题（或未获取到结果）。")
+            return
+        self.log("  — 校对建议（仅提示，未改动原文）—")
+        for it in items[:20]:
+            self.log("    · 「%s」→ 建议：%s%s" % (
+                it.get("quote", ""), it.get("suggest", ""),
+                ("（%s）" % it.get("note")) if it.get("note") else ""))
+
+    # ---------------- ★v2★ 标题空段 / 全文固定行距 ----------------
+    def _merge_attachment_lines(self, doc):
+        """粘贴文字时"附件：1. xxx / 2. yyy"常被拆成两行；合并成一段，序号才能悬挂对齐。"""
+        paras = list(doc.paragraphs)
+        merged = 0
+        i = 0
+        while i < len(paras):
+            p = paras[i]
+            if re.match(r"^附件\s*[:：]", (p.text or "").strip()):
+                j = i + 1
+                while j < len(paras):
+                    t2 = (paras[j].text or "").strip()
+                    if not t2:
+                        break
+                    if re.match(r"^\d+\s*[.．、]", t2) and len(t2) <= 60:
+                        if self._set_para_text_safe(p, (p.text or "").rstrip() + " " + t2):
+                            paras[j]._p.getparent().remove(paras[j]._p)
+                            paras.pop(j)
+                            merged += 1
+                            continue
+                    break
+            i += 1
+        return merged
+
+    @staticmethod
+    def _is_blank_p(el):
+        """空段：无文字、无图片/图形/链接/分页符等需要保留的内容。"""
+        if el.tag != qn("w:p"):
+            return False
+        txt = "".join(t.text or "" for t in el.iter(qn("w:t")))
+        if txt.strip():
+            return False
+        if el.xpath(_BLANK_MEDIA_XPATH):
+            return False
+        pPr = el.find(qn("w:pPr"))
+        if pPr is not None and (pPr.find(qn("w:sectPr")) is not None
+                                or pPr.find(qn("w:framePr")) is not None):
+            return False
+        return True
+
+    def _new_blank_para(self, doc, ref_el, before=False):
+        p = OxmlElement("w:p")
+        if before:
+            ref_el.addprevious(p)
+        else:
+            ref_el.addnext(p)
+        para = Paragraph(p, doc)
+        # 空段按正文三号仿宋（决定空行高度），行距在统一固定行距阶段写入
+        run = para.add_run("")
+        self._set_run_font(run, self.config.get("body_font", BODY_FONT),
+                           self.config.get("body_size", 16))
+        return para
+
+    def _ensure_title_blank(self, doc):
+        """GB/T 9704：标题下空一行排正文。保证标题块之后**恰好一个**空段。
+
+        - 有版头时：分隔线（版头最后一段）与标题之间也保证一个空段；
+        - 缺失 → 插入；多了 → 只留一个；空段本身不带文字，行高由固定行距决定。
+        """
+        if not self._title_ids:
+            return
+        body = doc.element.body
+        children = list(body.iterchildren())
+        title_els = getattr(self, "_title_els", None) or []
+        last_title_el = None
+        for el in children:
+            if el.tag == qn("w:p") and any(el is t for t in title_els):
+                last_title_el = el
+        if last_title_el is None:
+            return
+        # 标题之后：保证恰好一个空段
+        nxt = last_title_el.getnext()
+        if nxt is None or not self._is_blank_p(nxt):
+            self._new_blank_para(doc, last_title_el)
+            nxt = last_title_el.getnext()
+        removed = 0
+        probe = nxt.getnext() if nxt is not None else None
+        while probe is not None and self._is_blank_p(probe):
+            nxt2 = probe.getnext()
+            probe.getparent().remove(probe)
+            removed += 1
+            probe = nxt2
+        # 版头与标题之间：保证一个空段
+        inserted = 0
+        if self._mast_ids:
+            first_title_el = None
+            for el in children:
+                if el.tag == qn("w:p") and any(el is t for t in title_els):
+                    first_title_el = el
+                    break
+            mast_els = getattr(self, "_mast_els", None) or []
+            mast_last = None
+            for el in children:
+                if el.tag == qn("w:p") and any(el is m for m in mast_els):
+                    mast_last = el
+            if first_title_el is not None and mast_last is not None:
+                mid = mast_last.getnext()
+                if mid is None or not self._is_blank_p(mid):
+                    self._new_blank_para(doc, mast_last)
+                    inserted += 1
+        if removed or inserted:
+            self.log("  > 标题空段：已补 %d 个空段、清理多余空段 %d 个。" % (inserted + 1, removed))
+        else:
+            self.log("  > 标题与正文之间已保证空一行。")
+
+    def _image_height_pt(self, p_el):
+        """段落内图片的最大高度（磅），用于给图片段设固定行距而不裁图。"""
+        best = 0.0
+        for ext in p_el.iter(_WP_NS + "extent"):
+            try:
+                cy = int(ext.get("cy"))
+            except (TypeError, ValueError):
+                continue
+            best = max(best, cy / 12700.0)
+        return best
+
+    def _normalize_fixed_spacing(self, doc):
+        """★v2★ 全文统一为**固定行距**（段前段后一律 0）。
+
+        覆盖：正文、标题、主送、附件说明、图题、空段、表格单元格、页眉页脚。
+        图片段也设为固定值，但取"图片高度 + 余量"，避免固定行距把大图裁掉。
+        """
+        c = self.config
+        body_pt = float(c.get("line_spacing", 28))
+        title_pt = float(c.get("title_line_spacing", 33))
+        tbl_pt = float(c.get("table_line_spacing", 22))
+        pad = float(c.get("image_line_spacing_pad", 2))
+        title_els = getattr(self, "_title_els", None) or []
+        roots = [doc.element]
+        for s in doc.sections:
+            for hf in (s.header, s.footer, s.first_page_header, s.first_page_footer,
+                       s.even_page_header, s.even_page_footer):
+                try:
+                    roots.append(hf._element)
+                except Exception:
+                    pass
+        n = 0
+        for root in roots:
+            if root is None:
+                continue
+            for pel in root.iter(qn("w:p")):
+                in_table = False
+                anc = pel.getparent()
+                while anc is not None:
+                    if anc.tag == qn("w:tbl"):
+                        in_table = True
+                        break
+                    anc = anc.getparent()
+                if any(pel is t for t in title_els):
+                    pt = title_pt
+                elif in_table:
+                    pt = tbl_pt
+                else:
+                    pt = body_pt
+                h = self._image_height_pt(pel)
+                if h > 0:
+                    pt = max(pt, h + pad)
+                pPr = pel.find(qn("w:pPr"))
+                if pPr is None:
+                    pPr = OxmlElement("w:pPr")
+                    pel.insert(0, pPr)
+                for tag in ("w:spacing",):
+                    for e in pPr.findall(qn(tag)):
+                        pPr.remove(e)
+                sp = OxmlElement("w:spacing")
+                sp.set(qn("w:before"), "0")
+                sp.set(qn("w:beforeLines"), "0")
+                sp.set(qn("w:beforeAutospacing"), "0")
+                sp.set(qn("w:after"), "0")
+                sp.set(qn("w:afterLines"), "0")
+                sp.set(qn("w:afterAutospacing"), "0")
+                sp.set(qn("w:line"), str(int(round(pt * 20))))
+                sp.set(qn("w:lineRule"), "exact")
+                self._place(pPr, sp, ('w:ind', 'w:contextualSpacing', 'w:jc', 'w:textAlignment',
+                                      'w:outlineLvl', 'w:divId', 'w:cnfStyle', 'w:rPr',
+                                      'w:sectPr', 'w:pPrChange'))
+                n += 1
+        if n:
+            self.log("  > 已统一固定行距：%d 段（正文 %g 磅 / 标题 %g 磅 / 表格 %g 磅）。" %
+                     (n, body_pt, title_pt, tbl_pt))
+        return n
 
     def _iter_blocks(self, doc):
         for child in doc.element.body.iterchildren():
@@ -908,6 +1301,7 @@ class WordProcessor:
         if new_paras:
             self._para_border(new_paras[-1], bottom_sz=12, color="C00000")
             self._mast_ids = {id(p._p) for p in new_paras}
+            self._mast_els = [p._p for p in new_paras]
         self.log("  > 已插入版头样式：%s" % style)
 
     # ---------------- 自检（C2）----------------
@@ -942,6 +1336,27 @@ class WordProcessor:
         if c.get("enable_footer_notes", True) and (c.get("cc") or c.get("print_org") or c.get("print_date")):
             all_text = "\n".join((p.text or "") for p in doc.paragraphs)
             add("版记(抄送/印发)(B3)", ("抄送：" in all_text) and ("印发" in all_text))
+        # ★v2★ 全文固定行距
+        if c.get("fixed_line_spacing_all", True):
+            bad = total = 0
+            for pel in doc.element.body.iter(qn("w:p")):
+                total += 1
+                pPr = pel.find(qn("w:pPr"))
+                sp = pPr.find(qn("w:spacing")) if pPr is not None else None
+                if sp is None or (sp.get(qn("w:lineRule")) or "") != "exact":
+                    bad += 1
+            add("全文固定行距", bad == 0,
+                ("%d/%d 段不是固定行距" % (bad, total)) if bad else "")
+        # ★v2★ 标题与正文之间空一行
+        if c.get("title_body_blank", True) and self._title_ids:
+            els = getattr(self, "_title_els", None) or []
+            last = None
+            for el in doc.element.body.iterchildren():
+                if el.tag == qn("w:p") and any(el is t for t in els):
+                    last = el
+            nxt = last.getnext() if last is not None else None
+            ok = (nxt is not None) and self._is_blank_p(nxt)
+            add("标题与正文间空一行", ok, "" if ok else "标题后未找到空段")
         return checks
 
 

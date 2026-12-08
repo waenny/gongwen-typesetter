@@ -1,7 +1,16 @@
 # -*- coding: utf-8 -*-
-"""图形界面（重建版）—— 复原原版政务红主题/横幅徽标/菜单/联系开发者/自绘勾选框/图标。
+"""图形界面 v2 —— 政务红主题 / 横幅徽标 / 菜单 / 联系开发者 / 自绘勾选框。
 
-保留 C1 命名 / C2 自检 / 一键装字体 / AI(可选降级)；线程安全日志、防重入、唯一临时名。
+v2.0 相对公开版 v1.0.8 的改动：
+  1) **窗口自适应**：初始尺寸按屏幕可用高度收缩；底部「开始排版导出」独立成固定操作栏，
+     右侧参数区可滚动 —— 小屏幕（1366×768 / 1024×768）不再出现按钮被裁掉、显示不全。
+  2) **只粘贴文字**：去掉"导入文件/文件夹/拖拽"，避免"上传文档排版排不好"；
+     引擎直接用文字生成公文（format_text），不再依赖 Word/WPS 转换。
+  3) **字体**：检测 / 一键准备（随包→系统等价→手动）/ 手动选择字体文件安装，
+     并可让排版自动改写为本机已装的等价字体名。
+  4) **双版本**：单机离线版（纯规则）/ 联网增强版（AI 只做结构识别与要素抽取，版式仍由规则引擎决定）；
+     联网失败自动降级，绝不阻塞排版。
+  5) 排版后全文固定行距、标题与正文之间保证空一行（引擎侧完成，界面只是开关）。
 """
 import os
 import sys
@@ -17,17 +26,10 @@ import gwps_fonts as F
 import gwps_settings as ST
 from gwps_config import (
     APP_NAME, APP_VERSION, HEADER_STYLE_OPTIONS, HEADER_STYLE_NONE, DEFAULT_CONFIG,
+    IS_ONLINE_EDITION, MODE_OFFLINE_LABEL, MODE_ONLINE_LABEL,
 )
 
-try:
-    from tkinterdnd2 import TkinterDnD, DND_FILES
-    _ROOT = TkinterDnD.Tk
-    _HAS_DND = True
-except Exception:
-    _ROOT = tk.Tk
-    _HAS_DND = False
-
-# 政务配色（取自原版：界面用深红 #7A0F22，非红头那个亮红 #D21F2B）
+# 政务配色（界面用深红 #7A0F22，非红头那个亮红 #D21F2B）
 ACCENT = "#7A0F22"
 ACCENT_DARK = "#5E0E16"
 GOLD = "#D4AF37"
@@ -40,6 +42,8 @@ HINT = "#8A8272"
 CHECK_EMPTY = "#B8AFA0"
 CHECK_GREEN = "#2E8B57"
 FONT = "Microsoft YaHei UI"
+
+EDITION_TAG = "联网版" if IS_ONLINE_EDITION else "单机版"
 
 _BOOL_KEYS = [
     ("remove_spaces", "去除多余空格"),
@@ -54,55 +58,75 @@ _BOOL_KEYS = [
     ("first_para_as_title", "首段兜底当大标题"),
     ("enable_footer_notes", "插入版记(抄送/印发)"),
     ("h3_bold", "三级标题加粗"),
+    ("fixed_line_spacing_all", "全文统一固定行距"),
+    ("title_body_blank", "标题与正文之间空一行"),
+    ("font_fallback", "缺字体时改写为本机等价字体"),
 ]
 _DONE = object()
 
-HELP_TEXT = """公文一键排版助手 v{ver}
+SAMPLE_TEXT = """北疆港区派出所关于开展冬季消防安全检查的通知
+各社区居委会、辖区各单位：
+为切实做好冬季消防安全工作，现就有关事项通知如下。
+一、检查范围
+（一）重点场所
+1. 商场市场
+2. 娱乐场所
+（二）老旧小区
+二、工作要求
+请各单位于2026年12月20日前完成自查并报送情况。
+附件：1. 检查清单
+2. 登记表
+北疆港区派出所
+2026年12月8日
+"""
+
+HELP_TEXT = """公文一键排版助手 v{ver}（{edition}）
 
 【软件简介】
 本软件严格遵循 GB/T 9704—2012《党政机关公文格式》，提供版头样式、智能增强等公文排版功能。
 
 【操作流程】
-1. 在“导入文件”页添加 .docx/.doc/.wps/.txt/.md 文件（支持拖拽，也可“添加文件夹”批量），
-   或在“粘贴文字”页直接粘贴内容（第一行自动作为标题）。
-2. 在右侧选择“版头样式”（无红色版头 / 正式发文大红头 / 简化文头小红头），
+1. 把公文文字**粘贴**到左侧输入框（第一行自动作为标题，每行一个段落；
+   "附件：1. xxx / 2. yyy" 分成多行也会自动合并并对齐序号）。
+2. 在右侧选择"版头样式"（无红色版头 / 正式发文大红头 / 简化文头小红头），
    填写发文机关、发文字号、签发人（可选）。
-3. 可选填写落款署名、成文日期（落款将按公文格式右空排版）。
-4. 勾选所需的“智能增强”项（默认全部开启）。
-5. 点击“开始排版导出”，选择输出位置即可。
+3. 可选填写落款署名、成文日期、抄送、印发机关（留空时联网版可由 AI 抽取后自动填补）。
+4. 勾选所需的"智能增强"项（默认全部开启）。
+5. 点底部「开始排版导出」（或 Ctrl+Enter），结果另存到导出目录。
+
+【两种版本】
+· 单机版：纯规则引擎，全程不联网，段落结构由序数/长度/句读规则判定。
+· 联网版：可选"联网增强"。AI 只负责**段落角色识别、要素抽取、校对建议**，
+  字体字号、行距缩进、页边距等版式几何 100% 由规则引擎决定；AI 不可用时自动降级为单机规则，
+  排版照常完成。上传前默认做脱敏（身份证/手机号/邮箱/银行卡/金额），机关名称与文号保留。
+  API Key 只保存在本机注册表（HKCU），不上传任何第三方。
 
 【版头样式说明】
-· 正式发文（大红头）：发文机关标志红色大字，下空一行排发文字号，其下红色分隔线，
-  分隔线下空一行排标题。
+· 正式发文（大红头）：发文机关标志红色大字，下空一行排发文字号，其下红色分隔线，分隔线下空一行排标题。
 · 简化文头（小红头）：发文机关标志为红色较小字号。
 · 无红色版头：不插入红头，仅排版正文。
 
-【智能增强】
-1. 去除空格：自动删除各种形式的空格（半角、全角、不间断、制表符、零宽字符等），
-   仅保留英文单词之间的空格。
-2. 标点规范化：统一全半角与中英文标点；上下引号智能配对为 “ ” ‘ ’；
-   省略号转为……；数字间连字符转为一字线；全角数字字母转半角。
-3. 数字与英文字母统一使用公文要求的 Times New Roman 字体。
-4. 另有：删除段落空行、写入标题大纲级别、识别附件说明、格式化表格、插入版记等，
-   可在右侧“选项”里逐项开关。
-
 【排版规则】
 · 页面：A4，上 3.7cm / 下 3.5cm / 左 2.8cm / 右 2.6cm。
-· 标题：二号方正小标宋，居中。
-· 一级标题（一、）：三号黑体；二级标题（（一））：三号楷体；
-  三级（1.）/四级（（1））：三号仿宋。
-· 正文：三号仿宋，首行缩进 2 字符，固定行距 28 磅，两端对齐。
-· 页码：一字线“— 1 —”，单页靠右、双页靠左。
+· 标题：二号方正小标宋，居中；标题与正文之间空一行。
+· 一级标题（一、）：三号黑体；二级标题（（一））：三号楷体；三级（1.）/四级（（1））：三号仿宋。
+· 正文：三号仿宋，首行缩进 2 字符，**固定行距 28 磅**，两端对齐。
+· 全文（含空段、表格单元格、页眉页脚）统一为固定行距；图片段按图片高度取固定值，不会裁图。
+· 页码：一字线"— 1 —"，单页靠右、双页靠左。
 · 落款：正文下空一行起排；成文日期右空 4 字，发文署名与成文日期右端对齐。
 · 附件说明：左对齐 + 悬挂缩进，序号自动逐项对齐（无需手工换行）。
 
 【字体】
-本程序内置 4 种公文字体（仿宋_GB2312、楷体_GB2312、方正小标宋简体、黑体）。
-首次使用建议点右侧“一键安装字体”：用户级安装、免管理员权限；已装好的会自动跳过。
+本程序用到 4 种公文字体（仿宋_GB2312、楷体_GB2312、方正小标宋简体、黑体）。
+· 「检测字体」：看本机装没装；没装时会给出会用到的等价字体。
+· 「一键准备字体」：随包 fonts/ 有字体文件就安装（用户级、免管理员）；
+  没有则自动改用本机等价字体（仿宋/楷体/黑体 Win7 起系统自带）。
+· 「选择字体文件安装…」：手动指定 .ttf/.ttc/.otf 安装（例如方正小标宋简体）。
+· 勾选"缺字体时改写为本机等价字体"后，导出的文档在没装公文字体的电脑上也能正常显示。
 
 【安全说明】
-· 本工具不会修改您的任何原始文件，所有操作均在临时副本上进行，排版结果另存为新文件。
-· 本工具全程在本机离线运行，不连接任何网络、不向任何服务器发送数据。
+· 本工具不会修改您的任何原始文件；所有结果都另存为新文件。
+· 单机版全程在本机离线运行，不连接任何网络、不向任何服务器发送数据。
 
 【使用须知与免责声明】
 · 本软件为免费工具，供个人及单位内部日常办公使用，可自由复制分发，
@@ -110,19 +134,17 @@ HELP_TEXT = """公文一键排版助手 v{ver}
 · 本软件仅用于对非涉密、可公开的公文材料进行格式排版。
   严禁使用本软件处理涉及国家秘密、工作秘密、商业秘密或个人隐私的涉密文件。
   使用者应自行确认所处理材料不属于涉密信息；因违规使用产生的一切后果由使用者自行承担。
+· 联网版会把（脱敏后的）文字发送给您自己配置的 AI 服务商，请勿用于涉密或敏感材料。
 · 排版结果由使用者自行审核把关，确保内容与格式符合发文单位要求及国家有关法规。
   开发者不对排版结果的正确性、完整性、适用性作出任何承诺。
-· 本软件按“现状”提供，不构成任何明示或默示的担保；
+· 本软件按"现状"提供，不构成任何明示或默示的担保；
   因使用或无法使用本软件产生的任何直接或间接损失，开发者不承担法律责任。
 · 使用本软件即表示您已阅读、理解并接受上述全部条款；如不同意，请立即停止使用并删除本软件。
 """
 
 
 class Section(ttk.Frame):
-    """可折叠分区：点标题栏或右侧 ▶/▼ 收起/展开，收起后只留标题栏。
-
-    右侧三个分区（版头/要素、选项、字体）统一用这一种样式，保证布局一致。
-    """
+    """可折叠分区：点标题栏或右侧 ▶/▼ 收起/展开，收起后只留标题栏。"""
 
     def __init__(self, master, title, expanded=True):
         super().__init__(master, style="TFrame")
@@ -161,6 +183,50 @@ class Section(ttk.Frame):
             self.body.pack_forget()
 
 
+class ScrollFrame(ttk.Frame):
+    """可纵向滚动的容器：小屏幕下右侧参数区放不下时可以滚动，底部按钮始终可见。"""
+
+    def __init__(self, master, width=400, **kw):
+        super().__init__(master, style="TFrame", **kw)
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, width=width,
+                                borderwidth=0)
+        self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.inner = ttk.Frame(self.canvas, style="TFrame")
+        self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.configure(yscrollcommand=self.vsb.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.vsb.pack(side="right", fill="y")
+        self.inner.bind("<Configure>", self._on_inner)
+        self.canvas.bind("<Configure>", self._on_canvas)
+        self._hover = False
+        self.canvas.bind("<Enter>", lambda e: self._set_hover(True))
+        self.canvas.bind("<Leave>", lambda e: self._set_hover(False))
+        self.inner.bind("<Enter>", lambda e: self._set_hover(True))
+        self.inner.bind("<Leave>", lambda e: self._set_hover(False))
+        self.bind_all("<MouseWheel>", self._on_wheel, add="+")
+
+    def _set_hover(self, v):
+        self._hover = v
+
+    def _on_inner(self, _e=None):
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def _on_canvas(self, e):
+        try:
+            self.canvas.itemconfigure(self._win, width=e.width)
+        except Exception:
+            pass
+
+    def _on_wheel(self, e):
+        if not self._hover:
+            return
+        try:
+            delta = -1 if e.delta > 0 else 1
+            self.canvas.yview_scroll(delta, "units")
+        except Exception:
+            pass
+
+
 def _res(name):
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, "assets", name)
@@ -168,6 +234,7 @@ def _res(name):
 
 class CheckRow(ttk.Frame):
     """自绘勾选框：未勾选灰□，勾选绿√（避开 clam 把勾显示成×）。"""
+
     def __init__(self, master, text, var, command=None):
         super().__init__(master, style="TFrame")
         self.var = var
@@ -196,13 +263,15 @@ class CheckRow(ttk.Frame):
 class App:
     def __init__(self, root):
         self.root = root
-        self.files = []
         self.busy = False
         self._q = queue.Queue()
         self.vars = {}
         self.checks = {}
+        self.ai_vars = {}
         self.var_header = tk.StringVar(value=HEADER_STYLE_NONE)
         self.var_outdir = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "Desktop"))
+        self.var_mode = tk.StringVar(value=MODE_ONLINE_LABEL if IS_ONLINE_EDITION else MODE_OFFLINE_LABEL)
+        self.var_status = tk.StringVar(value="就绪：粘贴文字后点「开始排版导出」")
         self._init_style()
         self._build_menu()
         self._build()
@@ -218,18 +287,20 @@ class App:
         st.configure(".", background=BG, foreground=TEXT, font=(FONT, 9))
         st.configure("TFrame", background=BG)
         st.configure("Banner.TFrame", background=ACCENT)
+        st.configure("Bar.TFrame", background=PANEL)
         st.configure("TLabel", background=BG, foreground=TEXT)
         st.configure("Title.TLabel", background=ACCENT, foreground="#FFFFFF", font=(FONT, 15, "bold"))
         st.configure("Sub.TLabel", background=ACCENT, foreground=GOLD, font=(FONT, 9))
         st.configure("Section.TLabel", background=BG, foreground=ACCENT_DARK, font=(FONT, 10, "bold"))
         st.configure("Hint.TLabel", background=BG, foreground=HINT, font=(FONT, 8))
+        st.configure("Bar.TLabel", background=PANEL, foreground=SUBTLE, font=(FONT, 9))
         st.configure("TLabelframe", background=BG, bordercolor=BORDER, relief="flat")
         st.configure("TLabelframe.Label", background=BG, foreground=ACCENT_DARK, font=(FONT, 10, "bold"))
         st.configure("TButton", background=PANEL, foreground=TEXT, bordercolor=BORDER,
                      focuscolor=PANEL, padding=(8, 5), font=(FONT, 9))
         st.map("TButton", background=[("active", "#E8DCC0"), ("disabled", "#DDD6C8")])
         st.configure("Accent.TButton", background=ACCENT, foreground="#FFFFFF",
-                     bordercolor=ACCENT_DARK, focuscolor=ACCENT, padding=(10, 8), font=(FONT, 11, "bold"))
+                     bordercolor=ACCENT_DARK, focuscolor=ACCENT, padding=(14, 9), font=(FONT, 12, "bold"))
         st.map("Accent.TButton", background=[("active", ACCENT_DARK)])
         st.configure("TNotebook", background=BG, bordercolor=BORDER)
         st.configure("TNotebook.Tab", background=PANEL, foreground=SUBTLE, font=(FONT, 10), padding=(12, 5))
@@ -253,27 +324,22 @@ class App:
         self.root.config(menu=mbar)
 
     # ---------- 横幅徽标 ----------
-    # 注意：PIL 的 ImageFont.load_default() 是位图字体，**只能画 ASCII**，
-    # 拿它画中文会抛 'latin-1' codec can't encode character（Win7 精简版没有微软雅黑时必崩）。
-    # 所以：找不到能画中文的字体 → 只画方块不画字；且整个过程失败也不能影响启动。
     _SEAL_FONTS = (
-        r"C:\Windows\Fonts\msyh.ttc",      # 微软雅黑
-        r"C:\Windows\Fonts\msyhl.ttc",     # 微软雅黑 Light
-        r"C:\Windows\Fonts\simhei.ttf",    # 黑体
-        r"C:\Windows\Fonts\simsun.ttc",    # 宋体
-        r"C:\Windows\Fonts\simkai.ttf",    # 楷体
-        r"C:\Windows\Fonts\simfang.ttf",   # 仿宋
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\msyhl.ttc",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\simsun.ttc",
+        r"C:\Windows\Fonts\simkai.ttf",
+        r"C:\Windows\Fonts\simfang.ttf",
     )
 
     @staticmethod
     def _seal_font(ImageFont, px):
-        """挑一个能画中文的真字体；挑不到返回 None（调用方就不画字）。"""
         for path in App._SEAL_FONTS:
             try:
                 f = ImageFont.truetype(path, px)
             except Exception:
                 continue
-            # 位图/回退字体没有 getmask2，画中文会炸，先探测一下
             if hasattr(f, "getmask2"):
                 return f
         return None
@@ -295,18 +361,25 @@ class App:
             self._seal_photo = photo
             return photo
         except Exception:
-            # 徽标只是装饰，画不出来也不能让程序起不来
             try:
                 self._seal_photo = None
             except Exception:
                 pass
             return None
 
+    # ---------- 布局 ----------
     def _build(self):
         r = self.root
-        r.title("%s v%s" % (APP_NAME, APP_VERSION))
-        r.geometry("1180x880")
-        r.minsize(920, 640)
+        r.title("%s v%s（%s）" % (APP_NAME, APP_VERSION, EDITION_TAG))
+        # ★v2★ 初始尺寸按屏幕收缩：避免小屏幕上按钮被裁掉
+        sw = r.winfo_screenwidth()
+        sh = r.winfo_screenheight()
+        w = max(820, min(1180, sw - 60))
+        h = max(540, min(900, sh - 100))
+        x = max(0, (sw - w) // 2)
+        y = max(0, (sh - h) // 3)
+        r.geometry("%dx%d+%d+%d" % (w, h, x, y))
+        r.minsize(760, 520)
         try:
             ico = _res("app.ico")
             if os.path.isfile(ico):
@@ -314,68 +387,95 @@ class App:
         except Exception:
             pass
         r.protocol("WM_DELETE_WINDOW", self._on_close)
+        r.bind("<Control-Return>", lambda e: self.run())
 
         # 顶部横幅
         banner = ttk.Frame(r, style="Banner.TFrame")
-        banner.pack(fill="x")
+        banner.pack(side="top", fill="x")
         seal = self._make_seal(44)
         if seal is not None:
             tk.Label(banner, image=seal, bg=ACCENT).pack(side="left", padx=(14, 8), pady=8)
         ttk.Label(banner, text=APP_NAME, style="Title.TLabel").pack(side="left")
-        ttk.Label(banner, text="　按 GB/T 9704-2012 党政机关公文格式", style="Sub.TLabel").pack(side="left")
+        ttk.Label(banner, text="　按 GB/T 9704-2012 党政机关公文格式　·　%s" % EDITION_TAG,
+                  style="Sub.TLabel").pack(side="left")
         tk.Button(banner, text="联系开发者", command=self.show_contact, bg=GOLD,
                   fg=ACCENT_DARK, activebackground="#E6C55A", relief="flat", bd=0,
                   font=(FONT, 9, "bold"), cursor="hand2",
                   padx=12, pady=4).pack(side="right", padx=(6, 14))
 
-        body = ttk.Frame(r)
-        body.pack(fill="both", expand=True, padx=10, pady=8)
+        # ★v2★ 底部固定操作栏（先 pack，保证任何屏幕高度下都可见）
+        bar = ttk.Frame(r, style="Bar.TFrame")
+        bar.pack(side="bottom", fill="x")
+        self.btn_run = ttk.Button(bar, text="开 始 排 版 导 出", style="Accent.TButton",
+                                  command=self.run)
+        self.btn_run.pack(side="right", padx=(10, 14), pady=8)
+        ttk.Button(bar, text="打开输出目录", command=self.open_outdir).pack(
+            side="right", padx=(0, 4), pady=8)
+        self.progress = ttk.Progressbar(bar, mode="determinate", length=180)
+        self.progress.pack(side="left", padx=(14, 10), pady=12)
+        ttk.Label(bar, textvariable=self.var_status, style="Bar.TLabel",
+                  anchor="w").pack(side="left", fill="x", expand=True, padx=(0, 10))
 
-        # 左：输入 + 日志
+        body = ttk.Frame(r)
+        body.pack(side="top", fill="both", expand=True, padx=10, pady=8)
+
+        # 左：粘贴输入 + 导出目录 + 日志
         left = ttk.Frame(body)
         left.pack(side="left", fill="both", expand=True)
-        nb = ttk.Notebook(left)
-        nb.pack(fill="both", expand=True)
-        tf = ttk.Frame(nb); nb.add(tf, text=" 导入文件 ")
-        tt = ttk.Frame(nb); nb.add(tt, text=" 粘贴文字 ")
-        fr = ttk.Frame(tf); fr.pack(fill="x", pady=4)
-        ttk.Button(fr, text="添加文件…", command=self.add_files).pack(side="left")
-        ttk.Button(fr, text="添加文件夹…", command=self.add_folder).pack(side="left", padx=6)
-        ttk.Button(fr, text="清空列表", command=self.clear_files).pack(side="left")
-        self.file_list = tk.Listbox(tf, height=7, exportselection=False, font=(FONT, 9),
-                                    selectmode=tk.EXTENDED, activestyle="none",
-                                    background="#FFFFFF", foreground=TEXT,
-                                    selectbackground=ACCENT, selectforeground="#FFFFFF")
-        self.file_list.pack(fill="both", expand=True, padx=4, pady=2)
-        ttk.Label(tf, text="可直接把 .docx/.doc/.wps/.txt/.md 文件（或装着这些文件的文件夹）拖到窗口任意位置",
-                  style="Hint.TLabel").pack(fill="x", padx=6, pady=(0, 4))
-        self.text_in = tk.Text(tt, wrap="word", font=(FONT, 10),
-                               background="#FFFFFF", foreground=TEXT, insertbackground=ACCENT_DARK)
-        self.text_in.pack(fill="both", expand=True, padx=4, pady=4)
-        self.nb, self.tab_import, self.tab_paste = nb, tf, tt
-        self._enable_dnd(self.file_list, nb, tf, tt, left, self.root)
 
-        ofr = ttk.Frame(left); ofr.pack(fill="x", pady=4)
+        inframe = ttk.LabelFrame(left, text="粘贴公文文字（第一行作为标题，每行一个段落）")
+        inframe.pack(fill="both", expand=True)
+        tb = ttk.Frame(inframe)
+        tb.pack(fill="x", padx=4, pady=(4, 2))
+        ttk.Button(tb, text="粘贴剪贴板", command=self.paste_clipboard).pack(side="left")
+        ttk.Button(tb, text="载入示例", command=self.load_sample).pack(side="left", padx=6)
+        ttk.Button(tb, text="清空", command=self.clear_text).pack(side="left")
+        self.lbl_count = ttk.Label(tb, text="0 字", style="Hint.TLabel")
+        self.lbl_count.pack(side="right", padx=4)
+        self.text_in = tk.Text(inframe, wrap="word", font=(FONT, 11), undo=True,
+                               background="#FFFFFF", foreground=TEXT,
+                               insertbackground=ACCENT_DARK, padx=8, pady=6)
+        self.text_in.pack(fill="both", expand=True, padx=4, pady=(0, 4))
+        self.text_in.bind("<KeyRelease>", lambda e: self._update_count())
+        ttk.Label(inframe, text="提示：直接 Ctrl+V 粘贴即可；附件说明分成多行会自动合并；"
+                                "不要上传文档（文档排版效果不如粘贴文字）",
+                  style="Hint.TLabel").pack(fill="x", padx=6, pady=(0, 4))
+
+        ofr = ttk.Frame(left)
+        ofr.pack(fill="x", pady=4)
         ttk.Label(ofr, text="导出目录：").pack(side="left")
         ttk.Entry(ofr, textvariable=self.var_outdir).pack(side="left", fill="x", expand=True, padx=4)
         ttk.Button(ofr, text="浏览…", command=self.pick_outdir).pack(side="left")
 
         logf = ttk.LabelFrame(left, text="处理日志 / 自检报告")
-        logf.pack(fill="both", expand=False, pady=4)
-        # 输入区背景写死为白：不跟随系统“窗口颜色”（否则用户把系统窗口色设成护眼绿等，
-        # 这几个 tk 控件会与本程序自绘的米白+深红主题撞色）
-        self.console = scrolledtext.ScrolledText(logf, height=10, font=(FONT, 9), state="disabled",
+        logf.pack(fill="both", expand=False, pady=(0, 4))
+        self.console = scrolledtext.ScrolledText(logf, height=8, font=(FONT, 9), state="disabled",
                                                  wrap="word", background="#FFFFFF", foreground=TEXT)
         self.console.pack(fill="both", expand=True, padx=4, pady=4)
-        self._enable_dnd(self.console)
 
-        # 右：参数 + 操作（三个分区统一样式、可折叠；“选项”默认收起）
-        right = ttk.Frame(body, width=380)
-        right.pack(side="right", fill="y", padx=(12, 0))
-        right.pack_propagate(False)
+        # 右：参数（可滚动）
+        self.scroll = ScrollFrame(body, width=400)
+        self.scroll.pack(side="right", fill="y", padx=(12, 0))
+        right = self.scroll.inner
+
+        sec_mode = Section(right, "排版模式", expanded=True)
+        sec_mode.pack(fill="x", pady=(0, 6))
+        mf = sec_mode.body
+        self.rb_off = ttk.Radiobutton(mf, text=MODE_OFFLINE_LABEL, value=MODE_OFFLINE_LABEL,
+                                      variable=self.var_mode, command=self._on_mode)
+        self.rb_off.pack(fill="x", padx=9, pady=(4, 1))
+        self.rb_on = ttk.Radiobutton(mf, text=MODE_ONLINE_LABEL, value=MODE_ONLINE_LABEL,
+                                     variable=self.var_mode, command=self._on_mode)
+        self.rb_on.pack(fill="x", padx=9, pady=1)
+        if not IS_ONLINE_EDITION:
+            self.rb_on.configure(state="disabled")
+        ttk.Label(mf, text=("当前为单机版：全程离线，结构识别用规则引擎。" if not IS_ONLINE_EDITION
+                            else "联网增强：AI 只识别结构与要素，版式仍由规则引擎决定；不可用自动降级。"),
+                  style="Hint.TLabel", wraplength=340, justify="left").pack(
+            fill="x", padx=9, pady=(2, 6))
 
         sec_head = Section(right, "版头 / 要素", expanded=True)
-        sec_head.pack(fill="x", pady=(0, 6))
+        sec_head.pack(fill="x", pady=6)
         pf = sec_head.body
         ttk.Label(pf, text="版头样式：").grid(row=0, column=0, sticky="w", padx=9, pady=3)
         self.combo_header = ttk.Combobox(pf, textvariable=self.var_header,
@@ -391,7 +491,6 @@ class App:
             ttk.Entry(pf, textvariable=v).grid(row=1 + i, column=1, sticky="ew", padx=(0, 9))
         pf.columnconfigure(1, weight=1)
 
-        # 选项默认收起：点标题栏或右侧 ▶ 展开
         sec_opt = Section(right, "选项（点这里展开/收起）", expanded=False)
         sec_opt.pack(fill="x", pady=6)
         sf = sec_opt.body
@@ -404,16 +503,53 @@ class App:
         sec_font = Section(right, "字体", expanded=True)
         sec_font.pack(fill="x", pady=6)
         bf = sec_font.body
-        for text, cmd in (("检测常用字体", self.check_fonts),
-                          ("一键安装字体", lambda: self._spawn(self.install_fonts))):
-            ttk.Button(bf, text=text, command=cmd).pack(fill="x", padx=9, pady=3)
+        ttk.Button(bf, text="检测字体", command=self.check_fonts).pack(fill="x", padx=9, pady=3)
+        ttk.Button(bf, text="一键准备字体（免管理员）",
+                   command=lambda: self._spawn(self.install_fonts)).pack(fill="x", padx=9, pady=3)
+        ttk.Button(bf, text="选择字体文件安装…", command=self.install_font_files).pack(
+            fill="x", padx=9, pady=3)
+        ttk.Label(bf, text="缺字体时排版会自动改写为本机等价字体，导出文档在别的电脑上也能正常显示。",
+                  style="Hint.TLabel", wraplength=340, justify="left").pack(
+            fill="x", padx=9, pady=(2, 6))
 
-        bottom = ttk.Frame(right)
-        bottom.pack(side="bottom", fill="x", pady=(12, 6))
-        self.progress = ttk.Progressbar(bottom, mode="determinate")
-        self.progress.pack(fill="x", pady=(0, 8))
-        self.btn_run = ttk.Button(bottom, text="开 始 排 版 导 出", style="Accent.TButton", command=self.run)
-        self.btn_run.pack(fill="x")
+        self.sec_ai = None
+        if IS_ONLINE_EDITION:
+            self.sec_ai = Section(right, "联网 AI 设置（仅联网版）", expanded=False)
+            self.sec_ai.pack(fill="x", pady=6)
+            af = self.sec_ai.body
+            for i, (k, lab, is_pwd) in enumerate([("ai_base_url", "接口地址", False),
+                                                 ("ai_api_key", "API Key", True),
+                                                 ("ai_model", "模型名", False)]):
+                ttk.Label(af, text=lab + "：").grid(row=i, column=0, sticky="w", padx=9, pady=2)
+                v = tk.StringVar(value=str(DEFAULT_CONFIG.get(k, "")))
+                self.ai_vars[k] = v
+                ttk.Entry(af, textvariable=v, show=("*" if is_pwd else "")).grid(
+                    row=i, column=1, sticky="ew", padx=(0, 9))
+            ttk.Label(af, text="超时(秒)：").grid(row=3, column=0, sticky="w", padx=9, pady=2)
+            vt = tk.StringVar(value=str(DEFAULT_CONFIG.get("ai_timeout", 30)))
+            self.ai_vars["ai_timeout"] = vt
+            ttk.Entry(af, textvariable=vt, width=8).grid(row=3, column=1, sticky="w", padx=(0, 9))
+            af.columnconfigure(1, weight=1)
+            for k, lab in (("ai_desensitize", "上传前脱敏（身份证/手机号/邮箱/金额）"),
+                           ("ai_fill_fields", "用 AI 抽取结果填补留空的版头/落款"),
+                           ("ai_proofread", "排版后给出校对建议（不改原文）")):
+                var = tk.BooleanVar(value=bool(DEFAULT_CONFIG.get(k, True)))
+                self.checks[k] = var
+                CheckRow(af, lab, var).pack(fill="x", padx=9, pady=1)
+            ttk.Button(af, text="测试连接", command=lambda: self._spawn(self.test_ai)).pack(
+                fill="x", padx=9, pady=(4, 3))
+            ttk.Label(af, text="兼容任意 OpenAI 协议服务（DeepSeek / 通义 / 智谱 / Moonshot / "
+                               "硅基流动 / 本地 Ollama）。密钥只存本机注册表。",
+                      style="Hint.TLabel", wraplength=340, justify="left").pack(
+                fill="x", padx=9, pady=(2, 6))
+        self._on_mode()
+
+    def _on_mode(self):
+        if not IS_ONLINE_EDITION:
+            return
+        online = (self.var_mode.get() == MODE_ONLINE_LABEL)
+        if self.sec_ai is not None:
+            self.sec_ai.expand(online)
 
     # ---------- 线程安全日志 ----------
     def log(self, msg):
@@ -440,6 +576,7 @@ class App:
             return
         self.busy = True
         self.btn_run.configure(state="disabled")
+        self.var_status.set("处理中…")
 
         def w():
             try:
@@ -448,28 +585,30 @@ class App:
                 self.log("出错：%s" % e)
             finally:
                 self._q.put(_DONE)
+                self.var_status.set("就绪：粘贴文字后点「开始排版导出」")
         threading.Thread(target=w, daemon=True).start()
 
     # ---------- 菜单对话框 ----------
     def show_help_window(self):
         win = tk.Toplevel(self.root)
-        win.title("使用说明　·　%s v%s" % (APP_NAME, APP_VERSION))
+        win.title("使用说明　·　%s v%s（%s）" % (APP_NAME, APP_VERSION, EDITION_TAG))
         win.configure(bg=BG)
         win.transient(self.root)
-        win.geometry("780x660")
+        win.geometry("820x680")
         txt = scrolledtext.ScrolledText(win, wrap="word", font=(FONT, 10),
                                         bg="#FFFFFF", fg=TEXT, relief="flat",
                                         padx=14, pady=12, spacing1=1, spacing3=3)
         txt.pack(fill="both", expand=True, padx=10, pady=(10, 6))
-        txt.insert("1.0", HELP_TEXT.format(ver=APP_VERSION))
+        txt.insert("1.0", HELP_TEXT.format(ver=APP_VERSION, edition=EDITION_TAG))
         txt.configure(state="disabled")
         ttk.Button(win, text="关闭", command=win.destroy).pack(pady=(0, 10))
         win.update_idletasks()
-        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 120, self.root.winfo_rooty() + 60))
+        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 60, self.root.winfo_rooty() + 40))
 
     def show_about(self):
-        self._info("关于", "%s v%s\n遵循 GB/T 9704-2012《党政机关公文格式》。\n"
-                             "排版为确定性引擎，AI 仅做结构识别与文字核对，不改动版式与敏感表述。" % (APP_NAME, APP_VERSION))
+        self._info("关于", "%s v%s（%s）\n遵循 GB/T 9704-2012《党政机关公文格式》。\n"
+                          "排版为确定性引擎；联网版的 AI 仅做结构识别与要素抽取，"
+                          "不改动版式与原文表述。" % (APP_NAME, APP_VERSION, EDITION_TAG))
 
     def show_contact(self):
         win = tk.Toplevel(self.root)
@@ -495,67 +634,52 @@ class App:
     def _info(self, title, msg):
         messagebox.showinfo(title, msg, parent=self.root)
 
-    # ---------- 文件/目录 ----------
-    def add_files(self):
-        for p in filedialog.askopenfilenames(
-                title="选择公文文件",
-                filetypes=[("支持的文件", "*.docx *.doc *.wps *.txt *.md"), ("所有文件", "*.*")]):
-            if p not in self.files:
-                self.files.append(p); self.file_list.insert("end", p)
+    # ---------- 输入区 ----------
+    def _update_count(self):
+        try:
+            n = len(self.text_in.get("1.0", "end-1c"))
+        except Exception:
+            n = 0
+        self.lbl_count.configure(text="%d 字" % n)
 
-    def add_folder(self):
-        d = filedialog.askdirectory(title="选择文件夹（批处理其中所有支持文件）")
-        if not d:
+    def paste_clipboard(self):
+        try:
+            txt = self.root.clipboard_get()
+        except Exception:
+            messagebox.showinfo("提示", "剪贴板里没有文字。", parent=self.root)
             return
-        exts = (".docx", ".doc", ".wps", ".txt", ".md")
-        for name in os.listdir(d):
-            fp = os.path.join(d, name)
-            if os.path.isfile(fp) and os.path.splitext(name)[1].lower() in exts and fp not in self.files:
-                self.files.append(fp); self.file_list.insert("end", fp)
-
-    def clear_files(self):
-        self.files = []
-        self.file_list.delete(0, "end")
-
-    def _enable_dnd(self, *widgets):
-        """把拖拽接收注册到多个控件：拖到窗口任意位置都能收文件/文件夹。"""
-        if not _HAS_DND:
+        if not txt:
             return
-        for w in widgets:
-            try:
-                w.drop_target_register(DND_FILES)
-                w.dnd_bind("<<Drop>>", self.on_drop)
-            except Exception:
-                pass
+        try:
+            self.text_in.delete("sel.first", "sel.last")
+        except Exception:
+            pass
+        self.text_in.insert("insert", txt)
+        self._update_count()
 
-    def on_drop(self, event):
-        exts = (".docx", ".doc", ".wps", ".txt", ".md")
-        added = 0
-        for p in self.root.tk.splitlist(event.data):
-            if os.path.isdir(p):
-                for name in sorted(os.listdir(p)):
-                    fp = os.path.join(p, name)
-                    if (os.path.isfile(fp) and os.path.splitext(name)[1].lower() in exts
-                            and fp not in self.files):
-                        self.files.append(fp)
-                        self.file_list.insert("end", fp)
-                        added += 1
-            elif os.path.isfile(p) and p not in self.files:
-                self.files.append(p)
-                self.file_list.insert("end", p)
-                added += 1
-        if added:
-            try:
-                self.nb.select(self.tab_import)
-            except Exception:
-                pass
-            self.log("已拖入 %d 个文件。" % added)
-        return getattr(event, "action", None)
+    def load_sample(self):
+        self.text_in.delete("1.0", "end")
+        self.text_in.insert("1.0", SAMPLE_TEXT)
+        self._update_count()
+
+    def clear_text(self):
+        self.text_in.delete("1.0", "end")
+        self._update_count()
 
     def pick_outdir(self):
         d = filedialog.askdirectory(initialdir=self.var_outdir.get())
         if d:
             self.var_outdir.set(d)
+
+    def open_outdir(self):
+        d = self.var_outdir.get()
+        if not os.path.isdir(d):
+            messagebox.showinfo("提示", "目录还不存在：%s" % d, parent=self.root)
+            return
+        try:
+            os.startfile(d)
+        except Exception as e:
+            messagebox.showinfo("提示", "打不开目录：%s" % e, parent=self.root)
 
     def build_config(self):
         cfg = {"header_style": self.var_header.get()}
@@ -563,65 +687,95 @@ class App:
             cfg[k] = v.get()
         for k, var in self.checks.items():
             cfg[k] = var.get()
+        for k, v in self.ai_vars.items():
+            if k == "ai_timeout":
+                try:
+                    cfg[k] = float(v.get())
+                except (TypeError, ValueError):
+                    cfg[k] = 30.0
+            else:
+                cfg[k] = v.get().strip()
+        online = IS_ONLINE_EDITION and (self.var_mode.get() == MODE_ONLINE_LABEL)
+        cfg["ai_enabled"] = bool(online)
         return cfg
 
     # ---------- 字体 ----------
     def check_fonts(self):
         self.log("— 字体检测 —")
-        for name, ok in F.check_status():
-            self.log("  %s ： %s" % (name, "已安装" if ok else "缺失"))
+        for name, ok, note in F.check_status_detail():
+            self.log("  %s ： %s" % (name, note))
 
     def install_fonts(self):
-        self.log("— 一键安装字体 —")
+        self.log("— 一键准备字体 —")
         F.install(force=False, log=self.log)
+
+    def install_font_files(self):
+        paths = filedialog.askopenfilenames(
+            title="选择字体文件（可多选）",
+            filetypes=[("字体文件", "*.ttf *.ttc *.otf *.TTF *.TTC *.OTF"), ("所有文件", "*.*")])
+        if not paths:
+            return
+        self.log("— 手动安装字体 —")
+        self._spawn(self._do_install_font_files, list(paths))
+
+    def _do_install_font_files(self, paths):
+        F.install_files(paths, log=self.log)
+
+    # ---------- AI ----------
+    def test_ai(self):
+        cfg = self.build_config()
+        try:
+            import gwps_ai as AI
+            ok, msg = AI.available(cfg)
+        except Exception as e:
+            ok, msg = False, "异常：%s" % e
+        self.log("— AI 连接测试 — %s（%s）" % ("可用" if ok else "不可用", msg))
 
     # ---------- 主流程 ----------
     def run(self):
         if self.busy:
             return
+        text = self.text_in.get("1.0", "end-1c").strip()
+        if not text:
+            messagebox.showinfo("提示", "请先粘贴公文文字。", parent=self.root)
+            return
         cfg = self.build_config()
         outdir = self.var_outdir.get()
-        tasks = list(self.files)
-        paste = self.text_in.get("1.0", "end").strip()
-        if not tasks and not paste:
-            messagebox.showinfo("提示", "请添加文件或粘贴文字。", parent=self.root)
-            return
-        self.log("\n==================== 开始排版 ====================")
-        self._spawn(self._do_work, tasks, paste, cfg, outdir)
-
-    def _do_work(self, tasks, paste, cfg, outdir):
-        if paste:
-            fd, src = tempfile.mkstemp(suffix=".txt", prefix="gwps_paste_")
-            os.close(fd)
-            with open(src, "w", encoding="utf-8") as f:
-                f.write(paste)
-            self._one(src, cfg, outdir)
+        if not os.path.isdir(outdir):
             try:
-                os.remove(src)
-            except OSError:
-                pass
-        total = len(tasks)
-        for idx, p in enumerate(tasks, 1):
-            self.log("— (%d/%d) %s" % (idx, total, os.path.basename(p)))
-            self._one(p, cfg, outdir)
-        self.log("全部完成。")
+                os.makedirs(outdir)
+            except OSError as e:
+                messagebox.showinfo("提示", "导出目录不可用：%s" % e, parent=self.root)
+                return
+        if cfg.get("ai_enabled"):
+            if not (cfg.get("ai_base_url") or "").strip():
+                if messagebox.askyesno("联网增强", "还没配置 AI 接口地址。\n"
+                                                  "是否本次先用单机规则排版？", parent=self.root):
+                    cfg["ai_enabled"] = False
+                else:
+                    return
+            else:
+                self.log("  · 联网增强已开启（失败会自动降级为单机规则）。")
+        self.log("\n==================== 开始排版 ====================")
+        self._spawn(self._do_work, text, cfg, outdir)
 
-    def _one(self, in_path, cfg, outdir):
+    def _do_work(self, text, cfg, outdir):
         proc = E.WordProcessor(config=cfg, log=self.log)
         fd, tmp = tempfile.mkstemp(suffix=".docx", prefix="gwps_out_")
         os.close(fd)
         try:
-            report = proc.format_document(in_path, tmp)
+            report = proc.format_text(text, tmp)
             name = E.build_filename(proc.last_title)
             final = self._unique(os.path.join(outdir, name))
             os.replace(tmp, final)
-            self.log("  ✓ 输出：%s" % os.path.basename(final))
+            self.log("  ✓ 输出：%s" % final)
             self.log("  — 自检 —")
             for rname, ok, detail in report:
                 self.log("    [%s] %s %s" % ("通过" if ok else "需核", rname,
                                              ("| " + detail) if detail else ""))
         except Exception as e:
             self.log("  处理失败：%s" % e)
+            self.log(traceback.format_exc())
             try:
                 if os.path.isfile(tmp):
                     os.remove(tmp)
@@ -646,9 +800,11 @@ class App:
         self.root.destroy()
 
     def _save_default(self):
-        # 存注册表：exe 旁边不留任何文件（旧版会在同目录写 gongwen_default_config.json）
+        # 存注册表：exe 旁边不留任何文件
         try:
-            ST.save(self.build_config())
+            d = self.build_config()
+            d["outdir"] = self.var_outdir.get()
+            ST.save(d)
         except Exception:
             pass
 
@@ -664,12 +820,17 @@ class App:
             for k, var in self.checks.items():
                 if k in d:
                     var.set(bool(d[k]))
+            for k, v in self.ai_vars.items():
+                if k in d and d[k] is not None:
+                    v.set(str(d[k]))
+            if d.get("outdir"):
+                self.var_outdir.set(d["outdir"])
         except Exception:
             pass
 
 
 def main():
-    root = _ROOT()
+    root = tk.Tk()
     app = App(root)
     app.load_initial()
     root.mainloop()

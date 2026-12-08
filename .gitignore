@@ -1,6 +1,10 @@
 # ---------------- 构建产物 ----------------
 build/
 dist/
+dist_ai/
+dist_new/
+build_ai/
+_tmp/
 *.pkg
 *.toc
 
