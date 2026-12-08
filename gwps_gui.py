@@ -256,11 +256,18 @@ class ScrollFrame(ttk.Frame):
             pass
 
     def _on_wheel(self, e):
-        if not self._hover:
-            return
+        # 不用 hover 标志（指针进入子控件会触发父窗口 Leave 导致滚轮失效）：
+        # 直接判断指针是否落在本滚动容器矩形内
         try:
+            px, py = self.winfo_pointerxy()
+            x0, y0 = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
+            x1 = x0 + self.canvas.winfo_width()
+            y1 = y0 + self.canvas.winfo_height()
+            if not (x0 <= px < x1 and y0 <= py < y1):
+                return
             delta = -1 if e.delta > 0 else 1
             self.canvas.yview_scroll(delta, "units")
+            return "break"
         except Exception:
             pass
 
@@ -546,8 +553,25 @@ class App:
                                      command=lambda: self._set_mode(MODE_ONLINE_LABEL))
         self.btn_mode_on.pack(side="left", padx=(2, 10), pady=6)
 
+        # ★小窗口保可见★：日志/导出目录先以 side=bottom 占位，输入框吃剩余空间，
+        # 任何窗口高度下导出目录与日志都不被裁掉；Text/ScrolledText 请求尺寸设为最小，
+        # 避免默认 80 字符宽把右栏挤出窗口。
+        logf = ttk.LabelFrame(left, text="处理日志 / 自检报告")
+        logf.pack(side="bottom", fill="x", expand=False, pady=(0, 4))
+        self.console = scrolledtext.ScrolledText(logf, height=6, width=1, font=(FONT, 9),
+                                                 state="disabled",
+                                                 wrap="word", background="#FFFFFF", foreground=TEXT)
+        self.console.pack(fill="both", expand=True, padx=4, pady=4)
+
+        ofr = ttk.Frame(left)
+        ofr.pack(side="bottom", fill="x", pady=4)
+        self.ofr = ofr
+        ttk.Label(ofr, text="导出目录：").pack(side="left")
+        ttk.Entry(ofr, textvariable=self.var_outdir).pack(side="left", fill="x", expand=True, padx=4)
+        ttk.Button(ofr, text="浏览…", command=self.pick_outdir).pack(side="left")
+
         inframe = ttk.LabelFrame(left, text="粘贴公文文字（第一行作为标题，每行一个段落）")
-        inframe.pack(fill="both", expand=True)
+        inframe.pack(side="top", fill="both", expand=True)
         tb = ttk.Frame(inframe)
         tb.pack(fill="x", padx=4, pady=(4, 2))
         ttk.Button(tb, text="粘贴剪贴板", command=self.paste_clipboard).pack(side="left")
@@ -555,22 +579,11 @@ class App:
         self.lbl_count = ttk.Label(tb, text="0 字", style="Hint.TLabel")
         self.lbl_count.pack(side="right", padx=4)
         self.text_in = tk.Text(inframe, wrap="word", font=(FONT, 11), undo=True,
+                               width=1, height=1,
                                background="#FFFFFF", foreground=TEXT,
                                insertbackground=ACCENT_DARK, padx=8, pady=6)
         self.text_in.pack(fill="both", expand=True, padx=4, pady=(0, 4))
         self.text_in.bind("<KeyRelease>", lambda e: self._update_count())
-
-        ofr = ttk.Frame(left)
-        ofr.pack(fill="x", pady=4)
-        ttk.Label(ofr, text="导出目录：").pack(side="left")
-        ttk.Entry(ofr, textvariable=self.var_outdir).pack(side="left", fill="x", expand=True, padx=4)
-        ttk.Button(ofr, text="浏览…", command=self.pick_outdir).pack(side="left")
-
-        logf = ttk.LabelFrame(left, text="处理日志 / 自检报告")
-        logf.pack(fill="both", expand=False, pady=(0, 4))
-        self.console = scrolledtext.ScrolledText(logf, height=8, font=(FONT, 9), state="disabled",
-                                                 wrap="word", background="#FFFFFF", foreground=TEXT)
-        self.console.pack(fill="both", expand=True, padx=4, pady=4)
 
         # 右：参数（可滚动）。右栏收窄到 330，联网 AI 设置放最上面（教程按钮一眼可见）
         self.scroll = ScrollFrame(body, width=330)
@@ -935,6 +948,10 @@ class App:
         self._spawn(self._do_work, text, cfg, outdir)
 
     def _do_work(self, text, cfg, outdir):
+        import re as _re
+        if _re.search(r"(?m)^\s*#{1,6}\s|\*\*|^\s*>\s|<[A-Za-z][^>]*>", text or ""):
+            self.log("  > 提示：粘贴文字含 Markdown/HTML 标记（#、**、>、标签等），"
+                     "本次按原样排版；建议粘贴前清理。")
         proc = E.WordProcessor(config=cfg, log=self.log)
         fd, tmp = tempfile.mkstemp(suffix=".docx", prefix="gwps_out_")
         os.close(fd)
@@ -972,6 +989,16 @@ class App:
             self._save_default()
         except Exception:
             pass
+        # 等排版线程收尾再销毁窗口：线程存活时 destroy 会触发 Tcl 跨线程 async 崩溃
+        import time as _time
+        for _ in range(400):
+            if not self.busy:
+                break
+            try:
+                self.root.update()
+            except Exception:
+                break
+            _time.sleep(0.05)
         self.root.destroy()
 
     def _save_default(self):

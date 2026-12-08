@@ -225,6 +225,20 @@ def normalize_punctuation(text):
     if not text:
         return text
     text = _normalize_digits_letters(text)
+    # 行首序号全角点 → 半角（与三级标题/附件序号点半角约定统一）
+    text = re.sub(r"(?m)^(\s*\d+)．", r"\1.", text)
+    # 纯英文/数字段落：保留英文语境标点，不做全角化
+    if not any("一" <= ch <= "鿿" for ch in text):
+        return text
+    # URL/邮箱整体保护：链接内的 ? , : 等不被全角化
+    shields = []
+
+    def _shield(m):
+        shields.append(m.group(0))
+        return "\x00%d\x00" % (len(shields) - 1)
+
+    text = re.sub(r"https?://[^\s一-鿿]+|www\.[^\s一-鿿]+"
+                  r"|[\w.+-]+@[\w-]+\.[\w.-]+", _shield, text)
     # 半角句读 → 全角
     table = {",": "，", ";": "；", "?": "？", "!": "！", ":": "："}
     out = []
@@ -257,6 +271,8 @@ def normalize_punctuation(text):
     text = _normalize_brackets(text)
     text = _normalize_quotes(text)
     text = _normalize_period(text)
+    for i, s in enumerate(shields):
+        text = text.replace("\x00%d\x00" % i, s)
     return text
 
 
@@ -266,5 +282,7 @@ def normalize_text(text, config=None):
     if config.get("normalize_punctuation", True):
         text = normalize_punctuation(text)
     if config.get("remove_spaces", True):
-        text = remove_all_spaces(text)
+        # 纯英文/数字行保留原有空格（英文排版习惯）；含中文的行才按公文规则去空格
+        if any("一" <= ch <= "鿿" for ch in text):
+            text = remove_all_spaces(text)
     return text

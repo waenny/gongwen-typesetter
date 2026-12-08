@@ -38,7 +38,8 @@ _AFTER_DOCGRID = ('w:printerSettings', 'w:sectPrChange')
 _MEDIA_XPATH = './/w:drawing|.//w:pict|.//w:object|.//w:txbxContent|.//w:hyperlink'
 _BLANK_MEDIA_XPATH = ('.//w:drawing|.//w:pict|.//w:object|.//w:txbxContent'
                       '|.//w:fldSimple|.//w:hyperlink|.//w:br')
-_ORG_TAIL = r"(委员会|办公室|人民政府|党委|党组|局|厅|部|处|科|院|中心|集团|公司|协会|学会|学校)$"
+_ORG_TAIL = (r"(委员会|办公室|人民政府|党委|党组|局|厅|部|处|科|院|中心|集团|公司|协会|学会|学校"
+             r"|单位|大学|学院|政府|厂|站|所|队|馆|银行)$")
 
 # 图片/图形段（注意不含 w:hyperlink，普通超链接段不该按图片处理）
 _IMAGE_XPATH = './/w:drawing|.//w:pict|.//w:object'
@@ -398,6 +399,8 @@ class WordProcessor:
         items = []
         if m:
             rest = m.group(2).replace("\t", " ").replace("\n", " ")
+            # 全角点/顿号序号统一为半角点，才能逐项拆分与悬挂对齐
+            rest = _re.sub(r"(^|\s)(\d+)[．、]", r"\1\2.", rest)
             items = [x.strip() for x in _re.split(r"(?=\d+\.)", rest) if x.strip()]
         self._clear_indent(para, also_left=True)
         if len(items) >= 2:
@@ -545,13 +548,49 @@ class WordProcessor:
         return bool(re.match(r"^附件\s*[:：]", (para.text or "").strip()))
 
     # ---------------- 落款 / 日期 ----------------
+    _CN_DIG = {"〇": 0, "零": 0, "一": 1, "二": 2, "三": 3, "四": 4,
+               "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+    @classmethod
+    def _cn_num(cls, s):
+        if s.startswith("初"):
+            return cls._CN_DIG.get(s[1:], 0)
+        if s == "正":
+            return 1
+        if "十" in s:
+            a, _, b = s.partition("十")
+            return (cls._CN_DIG.get(a, 1) if a else 1) * 10 + (cls._CN_DIG.get(b, 0) if b else 0)
+        return cls._CN_DIG.get(s, 0)
+
+    @classmethod
+    def _parse_date_line(cls, t):
+        """整段成文日期识别：阿拉伯年月日 / 点分 / 斜杠 / 汉字 → 归一为 YYYY年M月D日。"""
+        t = (t or "").strip()
+        m = re.match(r"^(\d{4})年(\d{1,2})月(\d{1,2})日?$", t)
+        if m:
+            return "%s年%d月%d日" % (m.group(1), int(m.group(2)), int(m.group(3)))
+        m = re.match(r"^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})$", t)
+        if m:
+            return "%s年%d月%d日" % (m.group(1), int(m.group(2)), int(m.group(3)))
+        m = re.match(r"^([〇零一二三四五六七八九]{4})年([正一二三四五六七八九十]{1,3})月"
+                     r"([初一二三四五六七八九十]{1,3})日$", t)
+        if m:
+            y = "".join(str(cls._CN_DIG[ch]) for ch in m.group(1))
+            return "%s年%d月%d日" % (y, cls._cn_num(m.group(2)), cls._cn_num(m.group(3)))
+        return None
+
     def _find_trailing_signature(self, blocks):
         """全文扫描：取最后一个“整段=成文日期”的段落及其上方紧邻的发文机关署名（不限文末）。"""
         paras = [b for b in blocks if isinstance(b, Paragraph)]
         date_para = None
         issuer = None
         for idx, p in enumerate(paras):
-            if re.match(r"^\d{4}年\d{1,2}月(\d{1,2}日)?$", (p.text or "").strip()):
+            t = (p.text or "").strip()
+            canon = self._parse_date_line(t)
+            if canon and canon != t:
+                self._set_para_text_safe(p, canon)
+                t = canon
+            if re.match(r"^\d{4}年\d{1,2}月\d{1,2}日$", t):
                 date_para = p
                 issuer = None
                 for k in range(idx - 1, max(-1, idx - 3), -1):
@@ -561,6 +600,12 @@ class WordProcessor:
                     if len(pt) <= 30 and not re.search(r"[。！？；，,]", pt) and re.search(_ORG_TAIL, pt):
                         issuer = paras[k]
                     break
+        if date_para is None and paras:
+            # 只有署名没有日期：文末短行、无句读、机关名后缀 → 仍按落款右对齐
+            pt = (paras[-1].text or "").strip()
+            if (pt and len(pt) <= 30 and not re.search(r"[。！？；，,：:、]", pt)
+                    and re.search(_ORG_TAIL, pt)):
+                issuer = paras[-1]
         return date_para, issuer
 
     def _apply_sig_para(self, para, text=None):
@@ -588,7 +633,8 @@ class WordProcessor:
         if issuer:
             self._apply_sig_para(doc.add_paragraph(issuer))
         if date_text:
-            self._apply_sig_para(doc.add_paragraph(_cn_date(date_text)))
+            self._apply_sig_para(doc.add_paragraph(
+                self._parse_date_line(date_text) or _cn_date(date_text)))
 
     # ---------------- 版记（B3）----------------
     def _build_footer_notes(self, doc):
@@ -625,11 +671,13 @@ class WordProcessor:
         line(top=8)
         if cc:
             elem("抄送：" + cc.rstrip("。；") + "。", WD_ALIGN_PARAGRAPH.LEFT)
-        line(top=6)
-        if org:
-            elem(org, WD_ALIGN_PARAGRAPH.LEFT, right=False)
-        if date:
-            elem(date + "印发", WD_ALIGN_PARAGRAPH.RIGHT, left=False, right=True)
+        if org or date:
+            if cc:
+                line(top=6)   # 抄送与印发机关之间才需要中间线
+            if org:
+                elem(org, WD_ALIGN_PARAGRAPH.LEFT, right=False)
+            if date:
+                elem(date + "印发", WD_ALIGN_PARAGRAPH.RIGHT, left=False, right=True)
         line(bottom=8)
         self.log("  > 已插入版记(B3)。")
 
@@ -774,8 +822,15 @@ class WordProcessor:
     def format_document(self, in_path, out_path):
         """文件入口（CLI / 旧脚本兼容用；GUI v2 只走 format_text，不再上传文档）。"""
         tmp = self.convert_to_docx(in_path) if os.path.isfile(in_path) else in_path
-        doc = Document(tmp)
-        return self._process(doc, out_path)
+        try:
+            doc = Document(tmp)
+            return self._process(doc, out_path)
+        finally:
+            if tmp != in_path:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     def format_text(self, text, out_path):
         """★v2 主入口★：直接把粘贴的文字排成公文。
@@ -784,7 +839,14 @@ class WordProcessor:
         每一行就是文档里的一个段落，结构识别完全由本引擎（或联网增强）负责。
         """
         doc = Document()
-        body = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+        if text is None:
+            text = ""
+        elif not isinstance(text, str):
+            text = str(text)
+        body = text.replace("\r\n", "\n").replace("\r", "\n")
+        # Word 软回车(\x0b)/分页(\x0c)按换行处理；其余 XML 非法控制字符剔除，防 lxml 抛错
+        body = body.replace("\x0b", "\n").replace("\x0c", "\n")
+        body = re.sub(r"[\x00-\x08\x0e-\x1f]", "", body)
         for line in body.split("\n"):
             doc.add_paragraph(line)
         return self._process(doc, out_path)
@@ -911,6 +973,9 @@ class WordProcessor:
                 continue
             is_recipient = (not lvl and not recipient_done and not seen_heading
                             and t.endswith("：") and len(t) <= 50)
+            if (not is_recipient and not lvl and not recipient_done and not seen_heading
+                    and t.endswith("：") and len(t) > 50):
+                self.log("  > 提示：主送机关超过 50 字，GB/T 9704 建议移至版记；本次按正文排版。")
             if is_recipient:
                 self._format_recipient(blk)
                 recipient_done = True
@@ -1031,10 +1096,19 @@ class WordProcessor:
             self.log("  > 联网增强未返回可用的结构判定，本次按单机规则排版。")
             return {}
         roles = {}
+        _known = {"title", "subtitle", "recipient", "attachment", "body",
+                  "h1", "h2", "h3", "h4", "date", "issuer"}
         for it in res:
+            if not isinstance(it, dict):
+                continue
             i = it.get("i", -1)
+            role = it.get("role")
+            if not isinstance(i, int) or isinstance(i, bool):
+                continue
+            if not isinstance(role, str) or role not in _known:
+                continue
             if 0 <= i < len(blocks) and isinstance(blocks[i], Paragraph):
-                roles[id(blocks[i]._p)] = it.get("role")
+                roles[id(blocks[i]._p)] = role
         if roles:
             self._ai_used = True
             self.log("  > 联网增强：AI 已判定 %d 段角色（标题/层级/主送/附件/落款）。" % len(roles))
@@ -1105,12 +1179,20 @@ class WordProcessor:
         while i < len(paras):
             p = paras[i]
             if re.match(r"^附件\s*[:：]", (p.text or "").strip()):
+                # 附件行自身带编号才允许续行合并；序号回退(如 2. 后又 1.)视为正文新列表，停止
+                m0 = re.match(r"^附件\s*[:：]\s*(\d+)\s*[.．、]", (p.text or "").strip())
+                last_num = int(m0.group(1)) if m0 else None
                 j = i + 1
                 while j < len(paras):
                     t2 = (paras[j].text or "").strip()
                     if not t2:
                         break
-                    if re.match(r"^\d+\s*[.．、]", t2) and len(t2) <= 60:
+                    m2 = re.match(r"^(\d+)\s*[.．、]", t2)
+                    if m2 and len(t2) <= 60 and last_num is not None:
+                        num = int(m2.group(1))
+                        if num <= last_num:
+                            break
+                        last_num = num
                         if self._set_para_text_safe(p, (p.text or "").rstrip() + " " + t2):
                             paras[j]._p.getparent().remove(paras[j]._p)
                             paras.pop(j)
@@ -1167,9 +1249,11 @@ class WordProcessor:
         if last_title_el is None:
             return
         # 标题之后：保证恰好一个空段
+        inserted_title = 0
         nxt = last_title_el.getnext()
         if nxt is None or not self._is_blank_p(nxt):
             self._new_blank_para(doc, last_title_el)
+            inserted_title = 1
             nxt = last_title_el.getnext()
         removed = 0
         probe = nxt.getnext() if nxt is not None else None
@@ -1196,8 +1280,9 @@ class WordProcessor:
                 if mid is None or not self._is_blank_p(mid):
                     self._new_blank_para(doc, mast_last)
                     inserted += 1
-        if removed or inserted:
-            self.log("  > 标题空段：已补 %d 个空段、清理多余空段 %d 个。" % (inserted + 1, removed))
+        if removed or inserted or inserted_title:
+            self.log("  > 标题空段：已补 %d 个空段、清理多余空段 %d 个。" % (
+                inserted_title + inserted, removed))
         else:
             self.log("  > 标题与正文之间已保证空一行。")
 
@@ -1327,7 +1412,10 @@ class WordProcessor:
             # 上行文：文号左空一字 + 右制表位“签发人：”，标签仿宋、姓名楷体，同行
             line = anchor.insert_paragraph_before("")
             try:
-                line.paragraph_format.tab_stops.add_tab_stop(Cm(15.6), WD_TAB_ALIGNMENT.RIGHT)
+                # 右空一字：制表位 = 版心宽 - 1 字宽（三号默认 16pt）
+                one_char_cm = float(c.get("body_size", 16)) * 2.54 / 72.0
+                line.paragraph_format.tab_stops.add_tab_stop(
+                    Cm(15.6 - one_char_cm), WD_TAB_ALIGNMENT.RIGHT)
             except Exception:
                 pass
             if docno:

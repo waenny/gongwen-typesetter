@@ -63,12 +63,21 @@ class AIError(Exception):
 
 
 # ---------------------------------------------------------------- 脱敏
-_RE_IDCARD = re.compile(r"\d{17}[\dXx]|\d{15}")
-_RE_BANK = re.compile(r"\b\d{16,19}\b")
+_RE_IDCARD = re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)|(?<!\d)\d{15}(?!\d)")
+_RE_BANK = re.compile(r"(?<!\d)\d{16,19}(?!\d)")
 _RE_PHONE = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")
 _RE_TEL = re.compile(r"(?<!\d)0\d{2,3}-\d{7,8}(?!\d)")
 _RE_MAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _RE_MONEY = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:万元|亿元|元)")
+
+
+def _id_checksum(s):
+    w = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+    try:
+        total = sum(int(s[i]) * w[i] for i in range(17))
+    except ValueError:
+        return False
+    return "10X98765432"[total % 11] == s[17].upper()
 
 
 def desensitize(text):
@@ -85,7 +94,14 @@ def desensitize(text):
         n[0] += 1
         return "〔%s〕" % tag
 
-    t = _RE_IDCARD.sub(lambda m: sub(m, "身份证"), text)
+    def _id_sub(m):
+        s = m.group(0)
+        # 18 位须过校验位才认身份证，否则留给银行卡规则（防卡号被截断残留尾数）
+        if len(s) == 18 and not _id_checksum(s):
+            return s
+        return sub(m, "身份证")
+
+    t = _RE_IDCARD.sub(_id_sub, text)
     t = _RE_BANK.sub(lambda m: sub(m, "卡号"), t)
     t = _RE_PHONE.sub(lambda m: sub(m, "手机号"), t)
     t = _RE_TEL.sub(lambda m: sub(m, "座机"), t)

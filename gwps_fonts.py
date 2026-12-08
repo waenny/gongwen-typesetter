@@ -289,6 +289,11 @@ def install(force=False, log=None):
             res["equivalent"].append((disp, eq))
             note("  · %s：随包无字体文件，本机等价字体「%s」可用（排版自动改写，无需安装）" % (disp, eq))
             continue
+        if eq and _family_installed(disp, fams):
+            # force 重装时别名命中已装字体：视为已安装跳过，不误报失败
+            res["skipped"].append(disp)
+            note("  · %s：已安装（别名命中），跳过" % disp)
+            continue
         res["failed"].append((disp, "随包 fonts/ 无该字体文件，且本机无等价字体"))
         note("  · %s：装不了 —— 请点「选择字体文件安装…」手动指定 ttf/ttc" % disp)
     if res["installed"]:

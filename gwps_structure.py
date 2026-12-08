@@ -335,7 +335,15 @@ def find_title(blocks, config=None):
     if centered:
         accept = not (long_body and has_punct)
     else:
-        accept = first_as_title and not (long_body and has_punct)
+        # 首段兜底保护：句内有句读、或"句读+正文特征(祈使/连接词开头或含逗号顿号的较长句)"、
+        # 或以冒号结尾(主送机关候选) → 不当标题，避免吞掉主送/正文首行
+        sentence_inside = bool(punct.search(ftext[:-1]))
+        lead_body = ftext.startswith(("请", "为", "现", "根据", "按照", "特此", "各单位", "各有关"))
+        body_like = sentence_inside or (
+            bool(punct.search(ftext))
+            and (lead_body or (("，" in ftext or "、" in ftext) and len(ftext) > 20)))
+        accept = (first_as_title and not (long_body and has_punct)
+                  and not body_like and not ftext.endswith(("：", ":")))
     if accept:
         title.append(first)
     else:
