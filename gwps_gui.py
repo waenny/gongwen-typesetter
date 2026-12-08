@@ -582,19 +582,23 @@ class App:
             self.sec_ai = Section(right, "联网 AI 设置（仅联网版）", expanded=False)
             self.sec_ai.pack(fill="x", pady=6)
             af = self.sec_ai.body
+            # ★grid 与 pack 不能混用同一容器★：表单行放子容器（grid），勾选项/按钮放外层（pack）
+            af_form = ttk.Frame(af, style="TFrame")
+            af_form.pack(fill="x")
             for i, (k, lab, is_pwd) in enumerate([("ai_base_url", "接口地址", False),
                                                  ("ai_api_key", "API Key", True),
                                                  ("ai_model", "模型名", False)]):
-                ttk.Label(af, text=lab + "：").grid(row=i, column=0, sticky="w", padx=9, pady=2)
+                ttk.Label(af_form, text=lab + "：").grid(row=i, column=0, sticky="w", padx=9, pady=2)
                 v = tk.StringVar(value=str(DEFAULT_CONFIG.get(k, "")))
                 self.ai_vars[k] = v
-                ttk.Entry(af, textvariable=v, show=("*" if is_pwd else "")).grid(
+                ttk.Entry(af_form, textvariable=v, show=("*" if is_pwd else "")).grid(
                     row=i, column=1, sticky="ew", padx=(0, 9))
-            ttk.Label(af, text="超时(秒)：").grid(row=3, column=0, sticky="w", padx=9, pady=2)
+            ttk.Label(af_form, text="超时(秒)：").grid(row=3, column=0, sticky="w", padx=9, pady=2)
             vt = tk.StringVar(value=str(DEFAULT_CONFIG.get("ai_timeout", 30)))
             self.ai_vars["ai_timeout"] = vt
-            ttk.Entry(af, textvariable=vt, width=8).grid(row=3, column=1, sticky="w", padx=(0, 9))
-            af.columnconfigure(1, weight=1)
+            ttk.Entry(af_form, textvariable=vt, width=8).grid(
+                row=3, column=1, sticky="w", padx=(0, 9))
+            af_form.columnconfigure(1, weight=1)
             for k, lab in (("ai_desensitize", "上传前脱敏（身份证/手机号/邮箱/金额）"),
                            ("ai_fill_fields", "用 AI 抽取结果填补留空的版头/落款"),
                            ("ai_proofread", "排版后给出校对建议（不改原文）")):
