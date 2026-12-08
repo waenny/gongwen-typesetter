@@ -245,6 +245,12 @@ class CheckRow(ttk.Frame):
 
 
 class App:
+    # ★整体缩放★ 以 1180×880 为设计基准，窗口变小/变大时界面整体等比缩放
+    BASE_W = 1180
+    BASE_H = 880
+    ZOOM_MIN = 0.70
+    ZOOM_MAX = 1.60
+
     def __init__(self, root):
         self.root = root
         self.busy = False
@@ -256,6 +262,14 @@ class App:
         self.var_outdir = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "Desktop"))
         self.var_mode = tk.StringVar(value=MODE_ONLINE_LABEL if IS_ONLINE_EDITION else MODE_OFFLINE_LABEL)
         self.var_status = tk.StringVar(value="就绪：粘贴文字后点「开始排版导出」")
+        self._zoom = 1.0
+        self._zoom_job = None
+        self._wrap_labels = []
+        self._seal_label = None
+        try:
+            self._base_scaling = float(root.tk.call("tk", "scaling"))
+        except Exception:
+            self._base_scaling = 1.3333
         self._init_style()
         self._build_menu()
         self._build()
@@ -268,6 +282,12 @@ class App:
             st.theme_use("clam")
         except Exception:
             return
+        self._apply_style(1.0)
+
+    def _apply_style(self, s):
+        """按缩放系数重配 ttk 样式（字号由 tk scaling 自动缩放，这里只缩放像素内边距）。"""
+        st = ttk.Style()
+        px = lambda v: int(round(v * s))
         st.configure(".", background=BG, foreground=TEXT, font=(FONT, 9))
         st.configure("TFrame", background=BG)
         st.configure("Banner.TFrame", background=ACCENT)
@@ -281,13 +301,15 @@ class App:
         st.configure("TLabelframe", background=BG, bordercolor=BORDER, relief="flat")
         st.configure("TLabelframe.Label", background=BG, foreground=ACCENT_DARK, font=(FONT, 10, "bold"))
         st.configure("TButton", background=PANEL, foreground=TEXT, bordercolor=BORDER,
-                     focuscolor=PANEL, padding=(8, 5), font=(FONT, 9))
+                     focuscolor=PANEL, padding=(px(8), px(5)), font=(FONT, 9))
         st.map("TButton", background=[("active", "#E8DCC0"), ("disabled", "#DDD6C8")])
         st.configure("Accent.TButton", background=ACCENT, foreground="#FFFFFF",
-                     bordercolor=ACCENT_DARK, focuscolor=ACCENT, padding=(14, 9), font=(FONT, 12, "bold"))
+                     bordercolor=ACCENT_DARK, focuscolor=ACCENT,
+                     padding=(px(14), px(9)), font=(FONT, 12, "bold"))
         st.map("Accent.TButton", background=[("active", ACCENT_DARK)])
         st.configure("TNotebook", background=BG, bordercolor=BORDER)
-        st.configure("TNotebook.Tab", background=PANEL, foreground=SUBTLE, font=(FONT, 10), padding=(12, 5))
+        st.configure("TNotebook.Tab", background=PANEL, foreground=SUBTLE, font=(FONT, 10),
+                     padding=(px(12), px(5)))
         st.map("TNotebook.Tab", background=[("selected", BG)], foreground=[("selected", ACCENT_DARK)])
         st.configure("TEntry", fieldbackground="#FFFFFF", bordercolor=BORDER, insetcolor="#FFFFFF")
         st.map("TEntry", bordercolor=[("focus", ACCENT)])
@@ -296,6 +318,63 @@ class App:
         st.configure("Horizontal.TSeparator", background=BORDER)
         st.configure("TProgressbar", background=ACCENT, troughcolor=PANEL,
                      bordercolor=BORDER, lightcolor=ACCENT, darkcolor=ACCENT)
+
+    # ---------- ★整体缩放★ ----------
+    def _on_resize(self, _e=None):
+        if self._zoom_job is not None:
+            try:
+                self.root.after_cancel(self._zoom_job)
+            except Exception:
+                pass
+        self._zoom_job = self.root.after(90, self._apply_zoom)
+
+    def _apply_zoom(self):
+        """窗口尺寸变化 → 界面整体等比缩放（字号、控件内边距、右侧栏宽、徽标一起变）。"""
+        self._zoom_job = None
+        r = self.root
+        w, h = r.winfo_width(), r.winfo_height()
+        if w <= 10 or h <= 10:
+            return
+        s = min(float(w) / self.BASE_W, float(h) / self.BASE_H)
+        s = max(self.ZOOM_MIN, min(self.ZOOM_MAX, s))
+        s = round(s * 25) / 25.0          # 4% 步进，避免拖动时抖动
+        if abs(s - self._zoom) < 0.001:
+            return
+        self._zoom = s
+        try:
+            r.tk.call("tk", "scaling", self._base_scaling * s)
+        except Exception:
+            pass
+        try:
+            self._apply_style(s)
+        except Exception:
+            pass
+        try:
+            self.scroll.canvas.configure(width=int(400 * s))
+        except Exception:
+            pass
+        try:
+            self.progress.configure(length=int(180 * s))
+        except Exception:
+            pass
+        try:
+            self.text_in.configure(padx=int(8 * s), pady=int(6 * s))
+        except Exception:
+            pass
+        for lab in self._wrap_labels:
+            try:
+                lab.configure(wraplength=int(340 * s))
+            except Exception:
+                pass
+        if self._seal_label is not None:
+            photo = self._make_seal(int(44 * s))
+            if photo is not None:
+                try:
+                    self._seal_label.configure(image=photo)
+                except Exception:
+                    pass
+        if not self.busy:
+            self.var_status.set("界面缩放 %d%%（随窗口大小自动调整）" % int(round(s * 100)))
 
     def _build_menu(self):
         mbar = tk.Menu(self.root)
@@ -378,7 +457,8 @@ class App:
         banner.pack(side="top", fill="x")
         seal = self._make_seal(44)
         if seal is not None:
-            tk.Label(banner, image=seal, bg=ACCENT).pack(side="left", padx=(14, 8), pady=8)
+            self._seal_label = tk.Label(banner, image=seal, bg=ACCENT)
+            self._seal_label.pack(side="left", padx=(14, 8), pady=8)
         ttk.Label(banner, text=APP_NAME, style="Title.TLabel").pack(side="left")
         ttk.Label(banner, text="　按 GB/T 9704-2012 党政机关公文格式　·　%s" % EDITION_TAG,
                   style="Sub.TLabel").pack(side="left")
@@ -452,10 +532,11 @@ class App:
         self.rb_on.pack(fill="x", padx=9, pady=1)
         if not IS_ONLINE_EDITION:
             self.rb_on.configure(state="disabled")
-        ttk.Label(mf, text=("当前为单机版：全程离线，结构识别用规则引擎。" if not IS_ONLINE_EDITION
-                            else "联网增强：AI 只识别结构与要素，版式仍由规则引擎决定；不可用自动降级。"),
-                  style="Hint.TLabel", wraplength=340, justify="left").pack(
-            fill="x", padx=9, pady=(2, 6))
+        _lbl = ttk.Label(mf, text=("当前为单机版：全程离线，结构识别用规则引擎。" if not IS_ONLINE_EDITION
+                                   else "联网增强：AI 只识别结构与要素，版式仍由规则引擎决定；不可用自动降级。"),
+                         style="Hint.TLabel", wraplength=340, justify="left")
+        _lbl.pack(fill="x", padx=9, pady=(2, 6))
+        self._wrap_labels.append(_lbl)
 
         sec_head = Section(right, "版头 / 要素", expanded=True)
         sec_head.pack(fill="x", pady=6)
@@ -491,9 +572,10 @@ class App:
                    command=lambda: self._spawn(self.install_fonts)).pack(fill="x", padx=9, pady=3)
         ttk.Button(bf, text="选择字体文件安装…", command=self.install_font_files).pack(
             fill="x", padx=9, pady=3)
-        ttk.Label(bf, text="缺字体时排版会自动改写为本机等价字体，导出文档在别的电脑上也能正常显示。",
-                  style="Hint.TLabel", wraplength=340, justify="left").pack(
-            fill="x", padx=9, pady=(2, 6))
+        _lbl = ttk.Label(bf, text="缺字体时排版会自动改写为本机等价字体，导出文档在别的电脑上也能正常显示。",
+                         style="Hint.TLabel", wraplength=340, justify="left")
+        _lbl.pack(fill="x", padx=9, pady=(2, 6))
+        self._wrap_labels.append(_lbl)
 
         self.sec_ai = None
         if IS_ONLINE_EDITION:
@@ -521,11 +603,15 @@ class App:
                 CheckRow(af, lab, var).pack(fill="x", padx=9, pady=1)
             ttk.Button(af, text="测试连接", command=lambda: self._spawn(self.test_ai)).pack(
                 fill="x", padx=9, pady=(4, 3))
-            ttk.Label(af, text="兼容任意 OpenAI 协议服务（DeepSeek / 通义 / 智谱 / Moonshot / "
-                               "硅基流动 / 本地 Ollama）。密钥只存本机注册表。",
-                      style="Hint.TLabel", wraplength=340, justify="left").pack(
-                fill="x", padx=9, pady=(2, 6))
+            _lbl = ttk.Label(af, text="兼容任意 OpenAI 协议服务（DeepSeek / 通义 / 智谱 / Moonshot / "
+                                      "硅基流动 / 本地 Ollama）。密钥只存本机注册表。",
+                             style="Hint.TLabel", wraplength=340, justify="left")
+            _lbl.pack(fill="x", padx=9, pady=(2, 6))
+            self._wrap_labels.append(_lbl)
         self._on_mode()
+        # ★整体缩放★ 窗口尺寸变化时重算缩放系数
+        r.bind("<Configure>", self._on_resize)
+        self.root.after(120, self._apply_zoom)
 
     def _on_mode(self):
         if not IS_ONLINE_EDITION:
