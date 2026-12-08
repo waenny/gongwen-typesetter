@@ -100,38 +100,50 @@ def _normalize_digits_letters(text):
 
 
 def _normalize_ellipsis(text):
-    """连续的 . ． 合并为省略号 ……（不误伤 '1.' 之类单点序号）。"""
-    return re.sub(r"[.．。]{2,}", "……", text)
+    """连续的 . ． 。 合并为省略号 ……（不误伤 '1.' 之类单点序号）；单个 … 也补成 ……。"""
+    text = re.sub(r"[.．。]{2,}", "……", text)
+    return re.sub(r"…+", "……", text)
 
 
 def _normalize_period(text):
-    """句末英文句点在中文语境下转句号。保留小数点与 '1.' 序号点。"""
+    """英文句点在中文语境下转句号。
+
+    保留：① 小数点（两侧数字）；② 序号点（"1.标题" 这类前面是数字、后面还有实质内容）；
+    转换：句末或句读前的点 —— 哪怕前面是数字（"合格率100%." → "100%。"）。
+    """
     out = []
     n = len(text)
+    only_ordinal = re.match(r"^\d+\s*[.．]$", text.strip()) is not None
     for i, ch in enumerate(text):
-        if ch == ".":
-            prev = text[i - 1] if i > 0 else ""
-            nxt = text[i + 1] if i + 1 < n else ""
-            # 小数点：两侧数字 → 保留
-            if prev.isdigit() and nxt.isdigit():
-                out.append(ch)
-                continue
-            # 序号点：前面是数字且后面非句读/空白后是汉字标题 → 保留半角（引擎 RE_H3 依赖）
-            if prev.isdigit():
-                out.append(ch)
-                continue
-            # 中文后 + 后面是中文/结尾 → 视作句号
-            if prev and ord(prev) > 0x2E00:
-                out.append("。")
-                continue
+        if ch != ".":
             out.append(ch)
-        else:
+            continue
+        prev = text[i - 1] if i > 0 else ""
+        nxt = text[i + 1] if i + 1 < n else ""
+        if prev.isdigit() and nxt.isdigit():          # ① 小数点
             out.append(ch)
+            continue
+        if prev.isdigit() and nxt and (nxt.isalnum() or nxt in "“”‘’（(《「『"):  # ② 序号点
+            out.append(ch)
+            continue
+        if only_ordinal:
+            out.append(ch)
+            continue
+        if (prev and ord(prev) > 0x2E00) or nxt == "" or nxt in "。！？；，、）」』”’…—":
+            out.append("。")                          # ③ 句末/句读前/中文之后
+            continue
+        out.append(ch)
     return "".join(out)
 
 
 def _normalize_brackets(text):
-    """含中文内容的 () [] 转全角 （） ［］。"""
+    """括号全角化。
+
+    整段只要含中文，所有半角 () [] 一律转 （） ［］（公文里不应出现半角括号）；
+    纯英文段落才按"内容含中文/数字"逐对转换，避免误伤英文文献引用。
+    """
+    if re.search(r"[\u4e00-\u9fff]", text):
+        return text.replace("(", "（").replace(")", "）").replace("[", "［").replace("]", "］")
     chars = list(text)
     stack_paren = []
     stack_square = []
@@ -234,10 +246,17 @@ def normalize_punctuation(text):
     text = text.replace("--", "——").replace("――", "——")
     # 仅年份区间转一字线（19xx/20xx-19xx/20xx），不误伤电话/编号/型号
     text = re.sub(r"((?:19|20)\d{2})-((?:19|20)\d{2})", r"\1—\2", text)
+    # 日期区间转一字线（2026年12月8日-2026年12月31日 / 12月8日-12月31日）
+    text = re.sub(r"(\d{4}年\d{1,2}月(?:\d{1,2}日)?)\s*-\s*(\d{4}年\d{1,2}月)", r"\1—\2", text)
+    text = re.sub(r"(\d{1,2}月\d{1,2}日)\s*-\s*(\d{1,2}月\d{1,2}日)", r"\1—\2", text)
+    # 中文之间的连接号 → 一字线（不误伤 GB/T 9704-2012 这类英文编号）
+    text = re.sub(r"(?<=[\u4e00-\u9fff])-(?=[\u4e00-\u9fff])", "—", text)
+    # ★顺序很关键★：先括号、再引号、最后句点 ——
+    # 否则 "（联系人：…）." 里的点会因前一个字符还是半角 ")" 而漏转成句号
     text = _normalize_ellipsis(text)
-    text = _normalize_period(text)
     text = _normalize_brackets(text)
     text = _normalize_quotes(text)
+    text = _normalize_period(text)
     return text
 
 

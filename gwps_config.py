@@ -153,7 +153,7 @@ DEFAULT_CONFIG = {
     "enable_footer_notes": True,
     "h1_bold": False,
     "h2_bold": False,
-    "h3_bold": False,
+    "h3_bold": True,     # ★v2.1★ 三级标题（1.）默认加粗
     "h4_bold": False,
     "cc": "",
     "print_org": "",

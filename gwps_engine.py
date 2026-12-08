@@ -181,6 +181,57 @@ class WordProcessor:
         return None
 
     # ---------------- 底层工具 ----------------
+    def _norm_field(self, s, docno=False):
+        """界面（或 AI）填写的版头/落款/版记字段：统一做标点中文化。
+
+        正文段落走 gwps_normalize，但这些字段是直接写进文档的，原版没做规范化，
+        所以用户填的半角逗号/冒号/括号会原样带进公文。发文字号另外把方括号转六角括号〔〕。
+        """
+        if not s:
+            return s
+        out = s.strip()
+        try:
+            import gwps_normalize as N
+            out = N.normalize_punctuation(out)
+        except Exception:
+            pass
+        if docno:
+            for a, b in (("[", "〔"), ("]", "〕"), ("［", "〔"), ("］", "〕"),
+                         ("【", "〔"), ("】", "〕"), ("〔", "〔"), ("〕", "〕")):
+                out = out.replace(a, b)
+        return out
+
+    @staticmethod
+    def _count_ascii_punct(doc):
+        """统计"中文语境里仍残留的半角标点"数量（序号点/小数点/英文语境除外）。"""
+        PUNCT = set(',;:?!()[]"\'')
+        CJK = lambda ch: bool(ch) and ("\u4e00" <= ch <= "\u9fff" or
+                                       ch in "，。；：？！、（）《》“”‘’…—")
+        total = [0]
+
+        def scan(t):
+            for i, ch in enumerate(t):
+                if ch not in PUNCT and ch != ".":
+                    continue
+                prev = t[i - 1] if i > 0 else ""
+                nxt = t[i + 1] if i + 1 < len(t) else ""
+                if ch == ".":
+                    if prev.isdigit() and nxt.isdigit():
+                        continue
+                    if prev.isdigit() and nxt and (nxt.isalnum() or nxt in "“”‘’（(《「『"):
+                        continue
+                if CJK(prev) or CJK(nxt):
+                    total[0] += 1
+
+        for p in doc.paragraphs:
+            scan(p.text or "")
+        for tb in doc.tables:
+            for row in tb.rows:
+                for cell in row.cells:
+                    for p in cell.paragraphs:
+                        scan(p.text or "")
+        return total[0]
+
     def _font(self, name):
         """字体回退：本机没装该字体时，改写成本机已装的等价字体名（可在选项里关闭）。"""
         if not name or not self.config.get("font_fallback", True):
@@ -528,8 +579,8 @@ class WordProcessor:
             self._apply_sig_para(date_para, _cn_date(date_para.text.strip()))
 
     def _append_signature_block(self, doc):
-        issuer = self.config.get("issuer", "")
-        date_text = self.config.get("date_text", "")
+        issuer = self._norm_field(self.config.get("issuer", ""))
+        date_text = self._norm_field(self.config.get("date_text", ""))
         if not (issuer or date_text):
             return
         for _ in range(int(self.config.get("sign_blank", 1))):
@@ -544,9 +595,9 @@ class WordProcessor:
         c = self.config
         if not c.get("enable_footer_notes", True):
             return
-        cc = (c.get("cc") or "").strip()
-        org = (c.get("print_org") or "").strip()
-        date = (c.get("print_date") or "").strip()
+        cc = self._norm_field(c.get("cc") or "")
+        org = self._norm_field(c.get("print_org") or "")
+        date = self._norm_field(c.get("print_date") or "")
         if not (cc or org or date):
             return
         body = c.get("body_font", BODY_FONT)
@@ -1252,7 +1303,7 @@ class WordProcessor:
 
     def _build_header(self, doc, style):
         c = self.config
-        org = c.get("org_name", "")
+        org = self._norm_field(c.get("org_name", ""))
         big = (style == HEADER_STYLE_BIG)
         if not doc.paragraphs:
             doc.add_paragraph("")
@@ -1270,8 +1321,8 @@ class WordProcessor:
                                color=RGBColor(*MAST_RED_RGB))
             mp.alignment = WD_ALIGN_PARAGRAPH.CENTER
             new_paras.append(mp)
-        docno = c.get("doc_number", "")
-        signer = c.get("signer", "")
+        docno = self._norm_field(c.get("doc_number", ""), docno=True)
+        signer = self._norm_field(c.get("signer", ""))
         if signer:
             # 上行文：文号左空一字 + 右制表位“签发人：”，标签仿宋、姓名楷体，同行
             line = anchor.insert_paragraph_before("")
@@ -1347,6 +1398,11 @@ class WordProcessor:
                     bad += 1
             add("全文固定行距", bad == 0,
                 ("%d/%d 段不是固定行距" % (bad, total)) if bad else "")
+        # ★v2.1★ 标点中文化（中文语境里不应残留半角标点）
+        if c.get("normalize_punctuation", True):
+            left = self._count_ascii_punct(doc)
+            add("标点已中文化", left == 0,
+                ("仍有 %d 处半角标点需人工核对（序号点/小数/英文语境已排除）" % left) if left else "")
         # ★v2★ 标题与正文之间空一行
         if c.get("title_body_blank", True) and self._title_ids:
             els = getattr(self, "_title_els", None) or []
