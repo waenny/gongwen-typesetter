@@ -403,7 +403,7 @@ class App:
         except Exception:
             pass
         try:
-            self.scroll.canvas.configure(width=int(400 * s))
+            self.scroll.canvas.configure(width=int(getattr(self, "_right_w", 330) * s))
         except Exception:
             pass
         try:
@@ -572,26 +572,61 @@ class App:
                                                  wrap="word", background="#FFFFFF", foreground=TEXT)
         self.console.pack(fill="both", expand=True, padx=4, pady=4)
 
-        # 右：参数（可滚动）
-        self.scroll = ScrollFrame(body, width=400)
+        # 右：参数（可滚动）。右栏收窄到 330，联网 AI 设置放最上面（教程按钮一眼可见）
+        self.scroll = ScrollFrame(body, width=330)
         self.scroll.pack(side="right", fill="y", padx=(12, 0))
         right = self.scroll.inner
+        self._right_w = 330
+
+        self.sec_ai = None
+        if IS_ONLINE_EDITION:
+            self.sec_ai = Section(right, "联网 AI 设置", expanded=True)
+            self.sec_ai.pack(fill="x", pady=(0, 6))
+            af = self.sec_ai.body
+            self.btn_key_guide = ttk.Button(af, text="怎么免费拿到 API Key？（教程）",
+                                            command=self.show_key_guide)
+            self.btn_key_guide.pack(fill="x", padx=9, pady=(6, 3))
+            # ★grid 与 pack 不能混用同一容器★：表单行放子容器（grid），勾选项/按钮放外层（pack）
+            af_form = ttk.Frame(af, style="TFrame")
+            af_form.pack(fill="x")
+            for i, (k, lab, is_pwd) in enumerate([("ai_base_url", "接口地址", False),
+                                                 ("ai_api_key", "API Key", True),
+                                                 ("ai_model", "模型名", False)]):
+                ttk.Label(af_form, text=lab + "：").grid(row=i, column=0, sticky="w", padx=9, pady=1)
+                v = tk.StringVar(value=str(DEFAULT_CONFIG.get(k, "")))
+                self.ai_vars[k] = v
+                ttk.Entry(af_form, textvariable=v, show=("*" if is_pwd else "")).grid(
+                    row=i, column=1, sticky="ew", padx=(0, 9))
+            ttk.Label(af_form, text="超时(秒)：").grid(row=3, column=0, sticky="w", padx=9, pady=1)
+            vt = tk.StringVar(value=str(DEFAULT_CONFIG.get("ai_timeout", 30)))
+            self.ai_vars["ai_timeout"] = vt
+            ttk.Entry(af_form, textvariable=vt, width=8).grid(
+                row=3, column=1, sticky="w", padx=(0, 9))
+            af_form.columnconfigure(1, weight=1)
+            for k, lab in (("ai_desensitize", "上传前脱敏"),
+                           ("ai_fill_fields", "AI 补填空缺的版头/落款"),
+                           ("ai_proofread", "排版后给校对建议")):
+                var = tk.BooleanVar(value=bool(DEFAULT_CONFIG.get(k, True)))
+                self.checks[k] = var
+                CheckRow(af, lab, var).pack(fill="x", padx=9, pady=1)
+            ttk.Button(af, text="测试连接", command=lambda: self._spawn(self.test_ai)).pack(
+                fill="x", padx=9, pady=(4, 6))
 
         sec_head = Section(right, "版头 / 要素", expanded=True)
         sec_head.pack(fill="x", pady=6)
         pf = sec_head.body
-        ttk.Label(pf, text="版头样式：").grid(row=0, column=0, sticky="w", padx=9, pady=3)
+        ttk.Label(pf, text="版头样式：").grid(row=0, column=0, sticky="w", padx=7, pady=2)
         self.combo_header = ttk.Combobox(pf, textvariable=self.var_header,
                                          values=HEADER_STYLE_OPTIONS, state="readonly")
-        self.combo_header.grid(row=0, column=1, sticky="ew", padx=(0, 9))
+        self.combo_header.grid(row=0, column=1, sticky="ew", padx=(0, 7))
         for i, (k, lab) in enumerate([("org_name", "发文机关"), ("doc_number", "发文字号"),
-                                      ("signer", "签发人(上行文)"), ("issuer", "落款署名"),
+                                      ("signer", "签发人"), ("issuer", "落款署名"),
                                       ("date_text", "成文日期"), ("cc", "抄送"),
                                       ("print_org", "印发机关"), ("print_date", "印发日期")]):
-            ttk.Label(pf, text=lab + "：").grid(row=1 + i, column=0, sticky="w", padx=9, pady=2)
+            ttk.Label(pf, text=lab + "：").grid(row=1 + i, column=0, sticky="w", padx=7, pady=1)
             v = tk.StringVar(value=DEFAULT_CONFIG.get(k, ""))
             self.vars[k] = v
-            ttk.Entry(pf, textvariable=v).grid(row=1 + i, column=1, sticky="ew", padx=(0, 9))
+            ttk.Entry(pf, textvariable=v).grid(row=1 + i, column=1, sticky="ew", padx=(0, 7))
         pf.columnconfigure(1, weight=1)
 
         sec_opt = Section(right, "选项（点这里展开/收起）", expanded=False)
@@ -603,7 +638,7 @@ class App:
             CheckRow(sf, lab, var).pack(fill="x", padx=9, pady=1)
         self.sec_opt = sec_opt
 
-        sec_font = Section(right, "字体", expanded=True)
+        sec_font = Section(right, "字体", expanded=False)
         sec_font.pack(fill="x", pady=6)
         bf = sec_font.body
         ttk.Button(bf, text="检测字体", command=self.check_fonts).pack(fill="x", padx=9, pady=3)
@@ -612,38 +647,6 @@ class App:
         ttk.Button(bf, text="选择字体文件安装…", command=self.install_font_files).pack(
             fill="x", padx=9, pady=3)
 
-        self.sec_ai = None
-        if IS_ONLINE_EDITION:
-            self.sec_ai = Section(right, "联网 AI 设置（仅联网版）", expanded=False)
-            self.sec_ai.pack(fill="x", pady=6)
-            af = self.sec_ai.body
-            # ★grid 与 pack 不能混用同一容器★：表单行放子容器（grid），勾选项/按钮放外层（pack）
-            af_form = ttk.Frame(af, style="TFrame")
-            af_form.pack(fill="x")
-            for i, (k, lab, is_pwd) in enumerate([("ai_base_url", "接口地址", False),
-                                                 ("ai_api_key", "API Key", True),
-                                                 ("ai_model", "模型名", False)]):
-                ttk.Label(af_form, text=lab + "：").grid(row=i, column=0, sticky="w", padx=9, pady=2)
-                v = tk.StringVar(value=str(DEFAULT_CONFIG.get(k, "")))
-                self.ai_vars[k] = v
-                ttk.Entry(af_form, textvariable=v, show=("*" if is_pwd else "")).grid(
-                    row=i, column=1, sticky="ew", padx=(0, 9))
-            ttk.Label(af_form, text="超时(秒)：").grid(row=3, column=0, sticky="w", padx=9, pady=2)
-            vt = tk.StringVar(value=str(DEFAULT_CONFIG.get("ai_timeout", 30)))
-            self.ai_vars["ai_timeout"] = vt
-            ttk.Entry(af_form, textvariable=vt, width=8).grid(
-                row=3, column=1, sticky="w", padx=(0, 9))
-            af_form.columnconfigure(1, weight=1)
-            for k, lab in (("ai_desensitize", "上传前脱敏（身份证/手机号/邮箱/金额）"),
-                           ("ai_fill_fields", "用 AI 抽取结果填补留空的版头/落款"),
-                           ("ai_proofread", "排版后给出校对建议（不改原文）")):
-                var = tk.BooleanVar(value=bool(DEFAULT_CONFIG.get(k, True)))
-                self.checks[k] = var
-                CheckRow(af, lab, var).pack(fill="x", padx=9, pady=1)
-            ttk.Button(af, text="测试连接", command=lambda: self._spawn(self.test_ai)).pack(
-                fill="x", padx=9, pady=(4, 3))
-            ttk.Button(af, text="怎么免费拿到 API Key？（教程）",
-                       command=self.show_key_guide).pack(fill="x", padx=9, pady=3)
         self._on_mode()
         # ★整体缩放★ 窗口尺寸变化时重算缩放系数
         r.bind("<Configure>", self._on_resize)
