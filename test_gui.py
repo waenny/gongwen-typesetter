@@ -18,8 +18,10 @@ try:
     cfg = app.build_config()
     assert "header_style" in cfg and "cc" in cfg
     assert "fixed_line_spacing_all" in cfg and "title_body_blank" in cfg
-    app.load_sample()
-    assert "关于开展冬季消防安全检查" in app.text_in.get("1.0", "end")
+    # v2.1：已移除「载入示例」，输入区只接受粘贴
+    assert not hasattr(app, "load_sample"), "load_sample 应已删除"
+    app.text_in.insert("1.0", "关于开展消防安全检查的通知\n各有关单位：\n请认真落实。\n")
+    assert "关于开展消防安全检查的通知" in app.text_in.get("1.0", "end")
     app.clear_text()
     assert app.text_in.get("1.0", "end-1c") == ""
     r.destroy()

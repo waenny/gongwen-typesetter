@@ -64,22 +64,6 @@ _BOOL_KEYS = [
 ]
 _DONE = object()
 
-SAMPLE_TEXT = """北疆港区派出所关于开展冬季消防安全检查的通知
-各社区居委会、辖区各单位：
-为切实做好冬季消防安全工作，现就有关事项通知如下。
-一、检查范围
-（一）重点场所
-1. 商场市场
-2. 娱乐场所
-（二）老旧小区
-二、工作要求
-请各单位于2026年12月20日前完成自查并报送情况。
-附件：1. 检查清单
-2. 登记表
-北疆港区派出所
-2026年12月8日
-"""
-
 HELP_TEXT = """公文一键排版助手 v{ver}（{edition}）
 
 【软件简介】
@@ -428,8 +412,7 @@ class App:
         tb = ttk.Frame(inframe)
         tb.pack(fill="x", padx=4, pady=(4, 2))
         ttk.Button(tb, text="粘贴剪贴板", command=self.paste_clipboard).pack(side="left")
-        ttk.Button(tb, text="载入示例", command=self.load_sample).pack(side="left", padx=6)
-        ttk.Button(tb, text="清空", command=self.clear_text).pack(side="left")
+        ttk.Button(tb, text="清空", command=self.clear_text).pack(side="left", padx=6)
         self.lbl_count = ttk.Label(tb, text="0 字", style="Hint.TLabel")
         self.lbl_count.pack(side="right", padx=4)
         self.text_in = tk.Text(inframe, wrap="word", font=(FONT, 11), undo=True,
@@ -655,11 +638,6 @@ class App:
         except Exception:
             pass
         self.text_in.insert("insert", txt)
-        self._update_count()
-
-    def load_sample(self):
-        self.text_in.delete("1.0", "end")
-        self.text_in.insert("1.0", SAMPLE_TEXT)
         self._update_count()
 
     def clear_text(self):
