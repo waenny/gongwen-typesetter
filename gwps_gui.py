@@ -64,6 +64,60 @@ _BOOL_KEYS = [
 ]
 _DONE = object()
 
+KEY_GUIDE_TEXT = """怎么免费拿到 API Key（不用花钱，但要注册 + 实名）
+
+下面四家都能免费用，接口都是标准 OpenAI 协议，三格填好就能用。
+推荐从「智谱」开始：模型长期免费、不限总量、注册最省事。
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+① 智谱 GLM（推荐，长期免费）
+网址：https://open.bigmodel.cn/
+步骤：
+  1) 打开网址，右上角注册 / 登录（手机号即可）
+  2) 完成实名认证（免费，不绑卡、不充值）
+  3) 进控制台 → 左侧「API Keys」→ 新建一个 Key，复制下来
+  4) 回到本程序，在「联网 AI 设置」里填：
+       接口地址：https://open.bigmodel.cn/api/paas/v4
+       API Key ：粘贴刚才复制的
+       模型名  ：glm-4-flash
+  5) 点「测试连接」，显示"可用"就成功了
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+② 硅基流动（9B 以下小模型长期免费）
+网址：https://cloud.siliconflow.cn/account/ak
+步骤：注册 → 实名（支付宝人脸）→ 页面里创建 API Key
+填写：接口地址 https://api.siliconflow.cn/v1
+      模型名   Qwen/Qwen2.5-7B-Instruct   （或 THUDM/GLM-4-9B-0414）
+注意：免费模型有速率限制，一次排一篇公文没问题。
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+③ 百度千帆（ERNIE-Speed / ERNIE-Lite 永久免费）
+网址：https://console.bce.baidu.com/qianfan/overview
+步骤：登录百度云 → 实名 → 创建应用，拿到 API Key
+填写：接口地址 https://qianfan.baidubce.com/v2
+      模型名   ERNIE-Speed
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+④ 本地 Ollama（完全免费，连 Key 都不用，文字不出本机）
+网址：https://ollama.com/download
+步骤：
+  1) 下载安装 Ollama
+  2) 打开命令行执行：ollama pull qwen2.5:7b
+  3) 本程序里填：接口地址 http://127.0.0.1:11434/v1
+                  模型名   qwen2.5:7b
+                  API Key  留空即可
+缺点：要占几 GB 硬盘和内存，速度比云端慢。
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+常见问题
+· 一定要花钱吗？不需要。上面四家都不用充值；免费档限的是并发/速率，不限总量。
+· Key 存在哪？只写在你这台电脑的注册表里（HKCU\\SOFTWARE\\公文一键排版助手），不会上传别处。
+· 会不会泄密？上传前默认脱敏（身份证 / 银行卡 / 手机号 / 邮箱 / 金额会换成占位符），
+  机关名称和文号会保留以便识别结构。涉密材料请用单机版，不要开联网增强。
+· AI 会不会乱改我的公文？不会。AI 只判断"哪段是标题/主送/落款"并给校对建议，
+  字体、字号、行距、缩进、页边距全部由本程序的规则引擎决定；AI 不可用时自动降级为单机规则。
+"""
+
 HELP_TEXT = """公文一键排版助手 v{ver}（{edition}）
 
 【软件简介】
@@ -261,7 +315,6 @@ class App:
         self.var_header = tk.StringVar(value=HEADER_STYLE_NONE)
         self.var_outdir = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "Desktop"))
         self.var_mode = tk.StringVar(value=MODE_ONLINE_LABEL if IS_ONLINE_EDITION else MODE_OFFLINE_LABEL)
-        self.var_status = tk.StringVar(value="就绪：粘贴文字后点「开始排版导出」")
         self._zoom = 1.0
         self._zoom_job = None
         self._wrap_labels = []
@@ -373,8 +426,6 @@ class App:
                     self._seal_label.configure(image=photo)
                 except Exception:
                     pass
-        if not self.busy:
-            self.var_status.set("界面缩放 %d%%（随窗口大小自动调整）" % int(round(s * 100)))
 
     def _build_menu(self):
         mbar = tk.Menu(self.root)
@@ -460,8 +511,6 @@ class App:
             self._seal_label = tk.Label(banner, image=seal, bg=ACCENT)
             self._seal_label.pack(side="left", padx=(14, 8), pady=8)
         ttk.Label(banner, text=APP_NAME, style="Title.TLabel").pack(side="left")
-        ttk.Label(banner, text="　按 GB/T 9704-2012 党政机关公文格式　·　%s" % EDITION_TAG,
-                  style="Sub.TLabel").pack(side="left")
         tk.Button(banner, text="联系开发者", command=self.show_contact, bg=GOLD,
                   fg=ACCENT_DARK, activebackground="#E6C55A", relief="flat", bd=0,
                   font=(FONT, 9, "bold"), cursor="hand2",
@@ -477,8 +526,6 @@ class App:
             side="right", padx=(0, 4), pady=8)
         self.progress = ttk.Progressbar(bar, mode="determinate", length=180)
         self.progress.pack(side="left", padx=(14, 10), pady=12)
-        ttk.Label(bar, textvariable=self.var_status, style="Bar.TLabel",
-                  anchor="w").pack(side="left", fill="x", expand=True, padx=(0, 10))
 
         body = ttk.Frame(r)
         body.pack(side="top", fill="both", expand=True, padx=10, pady=8)
@@ -487,21 +534,17 @@ class App:
         left = ttk.Frame(body)
         left.pack(side="left", fill="both", expand=True)
 
-        # ★排版模式放到最左边★：单机排版 / 联网增强，先选模式再干活
+        # ★排版模式放到最左边★：自绘分段按钮（选中=深红底白字，未选中=米白底深字）
         modebar = ttk.Frame(left, style="Bar.TFrame")
         modebar.pack(fill="x", pady=(0, 6))
-        ttk.Label(modebar, text="排版模式：", style="Bar.TLabel").pack(
-            side="left", padx=(10, 2), pady=7)
-        self.rb_off = ttk.Radiobutton(modebar, text="单机排版", value=MODE_OFFLINE_LABEL,
-                                      variable=self.var_mode, command=self._on_mode)
-        self.rb_off.pack(side="left", padx=(0, 12))
-        self.rb_on = ttk.Radiobutton(modebar, text="联网增强", value=MODE_ONLINE_LABEL,
-                                     variable=self.var_mode, command=self._on_mode)
-        self.rb_on.pack(side="left")
-        if not IS_ONLINE_EDITION:
-            self.rb_on.configure(state="disabled")
-        self.lbl_mode_hint = ttk.Label(modebar, text="", style="Bar.TLabel", anchor="w")
-        self.lbl_mode_hint.pack(side="left", fill="x", expand=True, padx=(14, 10))
+        self.btn_mode_off = tk.Button(modebar, text="单机排版", relief="flat", bd=0,
+                                      cursor="hand2", padx=18, pady=7, font=(FONT, 10, "bold"),
+                                      command=lambda: self._set_mode(MODE_OFFLINE_LABEL))
+        self.btn_mode_off.pack(side="left", padx=(10, 0), pady=6)
+        self.btn_mode_on = tk.Button(modebar, text="联网增强", relief="flat", bd=0,
+                                     cursor="hand2", padx=18, pady=7, font=(FONT, 10, "bold"),
+                                     command=lambda: self._set_mode(MODE_ONLINE_LABEL))
+        self.btn_mode_on.pack(side="left", padx=(2, 10), pady=6)
 
         inframe = ttk.LabelFrame(left, text="粘贴公文文字（第一行作为标题，每行一个段落）")
         inframe.pack(fill="both", expand=True)
@@ -516,9 +559,6 @@ class App:
                                insertbackground=ACCENT_DARK, padx=8, pady=6)
         self.text_in.pack(fill="both", expand=True, padx=4, pady=(0, 4))
         self.text_in.bind("<KeyRelease>", lambda e: self._update_count())
-        ttk.Label(inframe, text="提示：直接 Ctrl+V 粘贴即可；附件说明分成多行会自动合并；"
-                                "不要上传文档（文档排版效果不如粘贴文字）",
-                  style="Hint.TLabel").pack(fill="x", padx=6, pady=(0, 4))
 
         ofr = ttk.Frame(left)
         ofr.pack(fill="x", pady=4)
@@ -571,10 +611,6 @@ class App:
                    command=lambda: self._spawn(self.install_fonts)).pack(fill="x", padx=9, pady=3)
         ttk.Button(bf, text="选择字体文件安装…", command=self.install_font_files).pack(
             fill="x", padx=9, pady=3)
-        _lbl = ttk.Label(bf, text="缺字体时排版会自动改写为本机等价字体，导出文档在别的电脑上也能正常显示。",
-                         style="Hint.TLabel", wraplength=340, justify="left")
-        _lbl.pack(fill="x", padx=9, pady=(2, 6))
-        self._wrap_labels.append(_lbl)
 
         self.sec_ai = None
         if IS_ONLINE_EDITION:
@@ -606,26 +642,35 @@ class App:
                 CheckRow(af, lab, var).pack(fill="x", padx=9, pady=1)
             ttk.Button(af, text="测试连接", command=lambda: self._spawn(self.test_ai)).pack(
                 fill="x", padx=9, pady=(4, 3))
-            _lbl = ttk.Label(af, text="兼容任意 OpenAI 协议服务（DeepSeek / 通义 / 智谱 / Moonshot / "
-                                      "硅基流动 / 本地 Ollama）。密钥只存本机注册表。",
-                             style="Hint.TLabel", wraplength=340, justify="left")
-            _lbl.pack(fill="x", padx=9, pady=(2, 6))
-            self._wrap_labels.append(_lbl)
+            ttk.Button(af, text="怎么免费拿到 API Key？（教程）",
+                       command=self.show_key_guide).pack(fill="x", padx=9, pady=3)
         self._on_mode()
         # ★整体缩放★ 窗口尺寸变化时重算缩放系数
         r.bind("<Configure>", self._on_resize)
         self.root.after(120, self._apply_zoom)
 
+    def _set_mode(self, mode):
+        if mode == MODE_ONLINE_LABEL and not IS_ONLINE_EDITION:
+            messagebox.showinfo("提示", "当前是单机版，不能联网增强。\n"
+                                        "请使用「公文一键排版助手(联网版)」。", parent=self.root)
+            return
+        self.var_mode.set(mode)
+        self._on_mode()
+
     def _on_mode(self):
+        """刷新两个模式按钮的选中样式，并在联网版里展开 AI 设置。"""
         online = (self.var_mode.get() == MODE_ONLINE_LABEL)
-        if not IS_ONLINE_EDITION:
-            txt = "当前是单机版：全程离线，结构识别用规则引擎（联网增强需用联网版程序）"
-        elif online:
-            txt = "AI 只识别结构与要素，版式仍由规则引擎决定；不可用时自动降级"
-        else:
-            txt = "全程离线，结构识别用规则引擎"
         try:
-            self.lbl_mode_hint.configure(text=txt)
+            for btn, on in ((self.btn_mode_off, not online), (self.btn_mode_on, online)):
+                if on:
+                    btn.configure(bg=ACCENT, fg="#FFFFFF", activebackground=ACCENT_DARK,
+                                  activeforeground="#FFFFFF", font=(FONT, 10, "bold"))
+                else:
+                    btn.configure(bg="#FFFFFF", fg=TEXT, activebackground="#E8DCC0",
+                                  activeforeground=TEXT, font=(FONT, 10))
+            if not IS_ONLINE_EDITION:
+                self.btn_mode_on.configure(bg="#EFE8DA", fg="#A8A092",
+                                           activebackground="#EFE8DA", activeforeground="#A8A092")
         except Exception:
             pass
         if not IS_ONLINE_EDITION:
@@ -658,7 +703,6 @@ class App:
             return
         self.busy = True
         self.btn_run.configure(state="disabled")
-        self.var_status.set("处理中…")
 
         def w():
             try:
@@ -667,10 +711,61 @@ class App:
                 self.log("出错：%s" % e)
             finally:
                 self._q.put(_DONE)
-                self.var_status.set("就绪：粘贴文字后点「开始排版导出」")
         threading.Thread(target=w, daemon=True).start()
 
     # ---------- 菜单对话框 ----------
+    def show_key_guide(self):
+        """免费拿 API Key 的教程（联网版内置）：网址 + 步骤 + 一键填入。"""
+        win = tk.Toplevel(self.root)
+        win.title("怎么免费拿到 API Key")
+        win.configure(bg=BG)
+        win.transient(self.root)
+        win.geometry("860x640")
+        txt = scrolledtext.ScrolledText(win, wrap="word", font=(FONT, 10),
+                                        bg="#FFFFFF", fg=TEXT, relief="flat",
+                                        padx=14, pady=12, spacing1=1, spacing3=3)
+        txt.pack(fill="both", expand=True, padx=10, pady=(10, 6))
+        txt.insert("1.0", KEY_GUIDE_TEXT)
+        txt.configure(state="disabled")
+
+        def open_url(url):
+            try:
+                import webbrowser
+                webbrowser.open(url)
+            except Exception as e:
+                messagebox.showinfo("提示", "打不开浏览器，请手动复制网址：\n%s\n（%s）" % (url, e),
+                                    parent=win)
+
+        row = ttk.Frame(win)
+        row.pack(fill="x", padx=10, pady=(0, 4))
+        for label, url in (("打开智谱", "https://open.bigmodel.cn/"),
+                           ("打开硅基流动", "https://cloud.siliconflow.cn/account/ak"),
+                           ("打开百度千帆", "https://console.bce.baidu.com/qianfan/overview"),
+                           ("打开 Ollama", "https://ollama.com/download")):
+            ttk.Button(row, text=label, command=lambda u=url: open_url(u)).pack(
+                side="left", padx=(0, 6))
+        row2 = ttk.Frame(win)
+        row2.pack(fill="x", padx=10, pady=(0, 10))
+        for label, base, model in (
+                ("填入智谱（免费）", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
+                ("填入硅基流动（免费）", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct"),
+                ("填入百度千帆（免费）", "https://qianfan.baidubce.com/v2", "ERNIE-Speed"),
+                ("填入本地 Ollama（免 Key）", "http://127.0.0.1:11434/v1", "qwen2.5:7b")):
+            ttk.Button(row2, text=label,
+                       command=lambda b=base, m=model: self._fill_ai(b, m)).pack(
+                side="left", padx=(0, 6))
+        ttk.Button(win, text="关闭", command=win.destroy).pack(pady=(0, 10))
+        win.update_idletasks()
+        win.geometry("+%d+%d" % (self.root.winfo_rootx() + 50, self.root.winfo_rooty() + 40))
+
+    def _fill_ai(self, base, model):
+        """把教程里选的服务商参数填进 AI 设置（Key 仍需自己粘贴）。"""
+        if not self.ai_vars:
+            return
+        self.ai_vars["ai_base_url"].set(base)
+        self.ai_vars["ai_model"].set(model)
+        self.log("  · 已填入接口地址与模型名：%s / %s（API Key 请自己粘贴）" % (base, model))
+
     def show_help_window(self):
         win = tk.Toplevel(self.root)
         win.title("使用说明　·　%s v%s（%s）" % (APP_NAME, APP_VERSION, EDITION_TAG))
