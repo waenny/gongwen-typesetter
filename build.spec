@@ -8,11 +8,14 @@ import os
 
 block_cipher = None
 
-# 读取构建时的版本标记
+# 读取构建时的版本标记（spec 执行环境 sys.path 不含项目目录，直接读文件而非 import）
+import re
 _EDITION = "offline"
 try:
-    import gwps_edition as _ed
-    _EDITION = (getattr(_ed, "EDITION", "offline") or "offline").strip().lower()
+    with open(os.path.join(SPECPATH, 'gwps_edition.py'), encoding='utf-8') as _f:
+        _m = re.search(r'EDITION\s*=\s*["\'](\w+)["\']', _f.read())
+        if _m:
+            _EDITION = _m.group(1).strip().lower()
 except Exception:
     pass
 
@@ -24,7 +27,7 @@ a = Analysis(
     pathex=['.'],
     binaries=[],
     datas=[('fonts', 'fonts'), ('assets', 'assets')],
-    hiddenimports=['win32timezone', 'docx', 'lxml', 'lxml._elementpath',
+    hiddenimports=['gwps_edition', 'win32timezone', 'docx', 'lxml', 'lxml._elementpath',
                    'win32api', 'win32com', 'win32com.client', 'pythoncom', 'pywintypes'],
     hookspath=[],
     runtime_hooks=[],

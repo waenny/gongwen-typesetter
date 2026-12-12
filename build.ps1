@@ -5,16 +5,20 @@
 #   .\build.ps1 -Edition online    # 只打联网版
 param(
     [ValidateSet('both', 'offline', 'online')]
-    [string]$Edition = 'both'
+    [string]$Edition = 'both',
+    [string]$Python = 'D:\tools\py38\python.exe'
 )
 $ErrorActionPreference = 'Stop'
 $idx = 'https://pypi.tuna.tsinghua.edu.cn/simple'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $here
+# 清除宿主环境可能注入的 PYTHONPATH/PYTHONHOME，避免污染 3.8 解释器
+$env:PYTHONPATH = ''
+$env:PYTHONHOME = ''
 
 # 1) 运行时依赖 + PyInstaller（v2 起不再需要 tkinterdnd2）
-py -3.8 -m pip install -r requirements.txt -i $idx
-py -3.8 -m pip install "pyinstaller==6.3.0" -i $idx
+& $Python -m pip install -r requirements.txt -i $idx
+& $Python -m pip install "pyinstaller==6.3.0" -i $idx
 
 $editions = if ($Edition -eq 'both') { @('offline', 'online') } else { @($Edition) }
 $editionFile = Join-Path $here 'gwps_edition.py'
@@ -22,16 +26,16 @@ $backup = Get-Content -Raw -Encoding UTF8 $editionFile
 
 try {
     foreach ($ed in $editions) {
-        $content = @"
-# -*- coding: utf-8 -*-
-""" + '"""版本标记（构建时由 build.ps1 改写）。"""' + @"
-
-EDITION = "$ed"
-"@
+        $content = @(
+            '# -*- coding: utf-8 -*-',
+            '"""版本标记（构建时由 build.ps1 改写）。"""',
+            '',
+            ('EDITION = "{0}"' -f $ed)
+        ) -join "`n"
         [System.IO.File]::WriteAllText($editionFile, $content, (New-Object System.Text.UTF8Encoding($false)))
         Write-Host ""
         Write-Host "==== 构建 $ed 版 ====" -ForegroundColor Cyan
-        py -3.8 -m PyInstaller --noconfirm --clean build.spec
+        & $Python -m PyInstaller --noconfirm --clean build.spec
         if ($LASTEXITCODE -ne 0) { throw "PyInstaller 构建失败（$ed）" }
     }
 }
